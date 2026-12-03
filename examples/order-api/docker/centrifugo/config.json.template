@@ -1,0 +1,22 @@
+{
+  "health": { "enabled": true },
+  "client": {
+    "token": { "hmac_secret_key": "${CENTRIFUGO_CLIENT_TOKEN_SECRET}", "audience": "authenticated" },
+    "allowed_origins": ["*"]
+  },
+  "http_api": {
+    "key": "${CENTRIFUGO_API_KEY}"
+  },
+  "channel": {
+    "namespaces": [
+      {
+        "name": "orders",
+        "allow_user_limited_channels": true,
+        "presence": true,
+        "history_size": 20,
+        "history_ttl": "600s"
+      }
+    ]
+  }
+  
+}
