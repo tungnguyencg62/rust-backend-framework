@@ -15,8 +15,12 @@ openapi = ["fw-kernel/openapi", "dep:utoipa"]
 [dependencies]
 fw-kernel.workspace = true
 
+redis.workspace = true
 serde.workspace = true
+serde_json.workspace = true
 sqlx.workspace = true
 thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
 utoipa = { workspace = true, optional = true }
 uuid.workspace = true
