@@ -12,5 +12,7 @@
 //! - [`health`]: `/health` and `/ready` endpoints
 //! - [`server`]: HTTP server with graceful shutdown
 //! - [`shutdown`]: OS signal handling
+pub mod config;
 pub mod logging;
 
+pub use config::{AppEnv, ConfigError, Env, KernelConfig, Secret};
