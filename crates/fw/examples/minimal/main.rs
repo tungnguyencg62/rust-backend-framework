@@ -1,8 +1,9 @@
-//! Smallest application using the framework: one module with a migration,
-//! three routes and an OpenAPI description.
+//! Smallest application using the framework: one module with migrations,
+//! public and authenticated routes, and an OpenAPI description.
 //!
 //! ```sh
-//! DATABASE_URL=postgres://... cargo run -p fw --example minimal --features openapi
+//! DATABASE_URL=postgres://... REDIS_URL=redis://... JWT_SECRET=... GOTRUE_URL=http://127.0.0.1:9999 \
+//!   cargo run -p fw --example minimal --features openapi
 //! ```
 
 use std::process::ExitCode;
@@ -59,6 +60,10 @@ struct GreetingsState {
 struct Greeting {
     id: Uuid,
     text: String,
+    author_id: Option<Uuid>,
+    /// True when the caller wrote this greeting. Always false for anonymous callers.
+    #[sqlx(skip)]
+    mine: bool,
 }
 
 #[derive(Deserialize, ToSchema)]
@@ -66,25 +71,47 @@ struct NewGreeting {
     text: String,
 }
 
-#[utoipa::path(get, path = "/v1/greetings", responses((status = 200, body = [Greeting])))]
-async fn list(State(s): State<GreetingsState>) -> AppResult<Json<Vec<Greeting>>> {
-    let rows = sqlx::query_as("SELECT id, text FROM example_greetings ORDER BY id")
-        .fetch_all(&s.db)
-        .await?;
+/// Public route. A token is optional; when present it must be valid.
+#[utoipa::path(
+    get,
+    path = "/v1/greetings",
+    security((), ("bearer_auth" = [])),
+    responses(
+        (status = 200, body = [Greeting]),
+        (status = 401, body = ErrorBody),
+    )
+)]
+async fn list(
+    State(s): State<GreetingsState>,
+    user: Option<AuthUser>,
+) -> AppResult<Json<Vec<Greeting>>> {
+    let mut rows: Vec<Greeting> =
+        sqlx::query_as("SELECT id, text, author_id FROM example_greetings ORDER BY id")
+            .fetch_all(&s.db)
+            .await?;
+    if let Some(user) = user {
+        for row in &mut rows {
+            row.mine = row.author_id == Some(user.id());
+        }
+    }
     Ok(Json(rows))
 }
 
+/// Requires a signed-in user.
 #[utoipa::path(
     post,
     path = "/v1/greetings",
     request_body = NewGreeting,
+    security(("bearer_auth" = [])),
     responses(
         (status = 201, body = Greeting),
+        (status = 401, body = ErrorBody),
         (status = 422, body = ErrorBody),
     )
 )]
 async fn create(
     State(s): State<GreetingsState>,
+    user: AuthUser,
     Json(body): Json<NewGreeting>,
 ) -> AppResult<(StatusCode, Json<Greeting>)> {
     let text = body.text.trim();
@@ -95,10 +122,15 @@ async fn create(
             message: "must be 1 to 200 characters".into(),
         }]));
     }
-    let row = sqlx::query_as("INSERT INTO example_greetings (text) VALUES ($1) RETURNING id, text")
-        .bind(text)
-        .fetch_one(&s.db)
-        .await?;
+    let mut row: Greeting = sqlx::query_as(
+        "INSERT INTO example_greetings (text, author_id) VALUES ($1, $2)
+         RETURNING id, text, author_id",
+    )
+    .bind(text)
+    .bind(user.id())
+    .fetch_one(&s.db)
+    .await?;
+    row.mine = true;
     Ok((StatusCode::CREATED, Json(row)))
 }
 
@@ -115,7 +147,7 @@ async fn get_one(
     State(s): State<GreetingsState>,
     Path(id): Path<Uuid>,
 ) -> AppResult<Json<Greeting>> {
-    sqlx::query_as("SELECT id, text FROM example_greetings WHERE id = $1")
+    sqlx::query_as("SELECT id, text, author_id FROM example_greetings WHERE id = $1")
         .bind(id)
         .fetch_optional(&s.db)
         .await?
