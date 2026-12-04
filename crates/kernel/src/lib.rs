@@ -1,10 +1,14 @@
-//! Core of the framework.
+//! Core building blocks of the framework.
 //!
-//! Planned contents (see `docs/design.md`, sections 2, 3, 4 and 7):
-//! - configuration loading and validation
-//! - `AppError` and the JSON error format
-//! - logging setup and request id
-//! - database pool and combined migrations
-//! - `AppBuilder`, the `Module` trait and `Ctx`
-//! - health/readiness endpoints, graceful shutdown
-//! - CLI (`serve`, `worker`, `migrate`, ...)
+//! This crate has no knowledge of modules, authentication or jobs. It provides
+//! the pieces the `fw` crate assembles into an application:
+//!
+//! - [`config`]: reading and validating environment variables
+//! - [`error`]: [`AppError`] and the JSON error format
+//! - [`logging`]: `tracing` subscriber setup
+//! - [`request`]: request id, access log and panic handling middleware
+//! - [`db`]: PostgreSQL pool
+//! - [`migrate`]: combining migrations from several sources
+//! - [`health`]: `/health` and `/ready` endpoints
+//! - [`server`]: HTTP server with graceful shutdown
+//! - [`shutdown`]: OS signal handling
