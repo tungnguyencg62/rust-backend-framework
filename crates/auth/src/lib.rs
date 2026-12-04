@@ -1,8 +1,12 @@
-//! Authentication and session management.
+//! Authentication and session management on top of GoTrue.
 //!
-//! Planned contents (see `docs/design.md`, section 5):
-//! - shared `GoTrueClient`
-//! - HS256 JWT verification
-//! - `AuthUser` extractor
-//! - logout and ban flows
-//! - Redis-backed revocation with configurable fail-open/fail-closed
+//! GoTrue handles sign-up, sign-in and token refresh; clients talk to it
+//! directly. This crate verifies the access tokens GoTrue issues, keeps a
+//! revocation list in Redis for logout and ban, and calls GoTrue's API for the
+//! parts only GoTrue can do (ending a session, banning a user).
+//!
+//! See `docs/design.md`, section 5.
+
+pub mod config;
+
+pub use config::{AuthConfig, FailMode};

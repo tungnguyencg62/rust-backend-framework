@@ -8,4 +8,22 @@ rust-version.workspace = true
 [lints]
 workspace = true
 
+[features]
+# OpenAPI description of the auth routes.
+openapi = ["fw-kernel/openapi", "dep:utoipa"]
+
 [dependencies]
+fw-kernel.workspace = true
+
+async-trait.workspace = true
+axum.workspace = true
+jsonwebtoken.workspace = true
+redis.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+utoipa = { workspace = true, optional = true }
+uuid.workspace = true
