@@ -15,6 +15,7 @@ unsafe_code = "forbid"
 
 [workspace.dependencies]
 # Crate nội bộ của framework
+fw = { path = "crates/fw", version = "0.1.0" }
 fw-kernel = { path = "crates/kernel", version = "0.1.0" }
 fw-auth = { path = "crates/auth", version = "0.1.0" }
 fw-rbac = { path = "crates/rbac", version = "0.1.0" }

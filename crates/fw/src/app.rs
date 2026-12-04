@@ -1,0 +1,194 @@
+use std::collections::HashSet;
+use std::net::SocketAddr;
+use std::process::ExitCode;
+use std::sync::Arc;
+
+use fw_kernel::health::{self, HealthCheck, PostgresCheck};
+use fw_kernel::migrate::{MigrationError, MigrationSet};
+use fw_kernel::{ConfigError, KernelConfig, db, logging, request, server, shutdown};
+use sqlx::PgPool;
+use tokio_util::sync::CancellationToken;
+
+use crate::cli::{self, Command};
+use crate::{Ctx, Module};
+
+/// Fatal startup or runtime error of the application.
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error(transparent)]
+    Config(#[from] ConfigError),
+    #[error("module name '{0}' is registered more than once")]
+    DuplicateModule(&'static str),
+    #[error("cannot connect to the database")]
+    Database(#[source] sqlx::Error),
+    #[error("database migration failed")]
+    Migration(#[from] MigrationError),
+    #[error("http server failed")]
+    Server(#[source] std::io::Error),
+}
+
+/// Entry point. See [`App::builder`].
+pub struct App;
+
+impl App {
+    pub fn builder() -> AppBuilder {
+        AppBuilder {
+            name: "app",
+            version: "0.0.0",
+            modules: Vec::new(),
+        }
+    }
+}
+
+pub struct AppBuilder {
+    name: &'static str,
+    version: &'static str,
+    modules: Vec<Box<dyn Module>>,
+}
+
+impl AppBuilder {
+    /// Application name, shown in logs, `--help` and the OpenAPI document.
+    /// Usually `env!("CARGO_PKG_NAME")`.
+    pub fn name(mut self, name: &'static str) -> Self {
+        self.name = name;
+        self
+    }
+
+    /// Usually `env!("CARGO_PKG_VERSION")`.
+    pub fn version(mut self, version: &'static str) -> Self {
+        self.version = version;
+        self
+    }
+
+    pub fn module(mut self, module: impl Module) -> Self {
+        self.modules.push(Box::new(module));
+        self
+    }
+
+    /// Parses the command line, loads configuration and runs the command.
+    /// Errors are logged; the returned code is meant to be returned from `main`.
+    pub async fn run(self) -> ExitCode {
+        let cli = cli::parse(self.name, self.version);
+
+        match dotenvy::dotenv() {
+            Ok(_) => {}
+            Err(e) if e.not_found() => {}
+            Err(e) => {
+                eprintln!("failed to read .env: {e}");
+                return ExitCode::FAILURE;
+            }
+        }
+
+        let config = match KernelConfig::from_env() {
+            Ok(config) => config,
+            Err(e) => {
+                eprintln!("{e}");
+                return ExitCode::FAILURE;
+            }
+        };
+
+        if let Err(e) = logging::init(config.log_format) {
+            eprintln!("failed to initialize logging: {e}");
+            return ExitCode::FAILURE;
+        }
+
+        let result = match cli.command.unwrap_or(Command::Serve) {
+            Command::Serve => self.serve(config).await,
+            Command::Migrate => self.migrate(config).await,
+        };
+
+        match result {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                let causes = cause_chain(&e);
+                tracing::error!(error = %e, causes = causes.as_deref(), "fatal error");
+                ExitCode::FAILURE
+            }
+        }
+    }
+
+    async fn serve(self, config: KernelConfig) -> Result<(), Error> {
+        self.check_modules()?;
+        tracing::info!(
+            app = self.name,
+            version = self.version,
+            env = ?config.env,
+            modules = ?self.modules.iter().map(|m| m.name()).collect::<Vec<_>>(),
+            "starting"
+        );
+
+        let pool = db::connect(&config.db).await.map_err(Error::Database)?;
+        if config.db.migrate_on_start {
+            self.run_migrations(&pool).await?;
+        } else {
+            tracing::info!("DB_MIGRATE_ON_START=false, skipping migrations");
+        }
+
+        let shutdown_token = CancellationToken::new();
+        shutdown::spawn_signal_handler(shutdown_token.clone());
+
+        let config = Arc::new(config);
+        let ctx = Ctx {
+            db: pool.clone(),
+            config: config.clone(),
+            shutdown: shutdown_token.clone(),
+        };
+
+        let checks: Vec<Arc<dyn HealthCheck>> = vec![Arc::new(PostgresCheck(pool.clone()))];
+        let mut router = health::router(checks);
+        for module in &self.modules {
+            router = router.merge(module.routes(&ctx));
+        }
+
+        let router = request::wrap(router);
+        let addr = SocketAddr::new(config.host, config.port);
+        server::serve(router, addr, shutdown_token, config.shutdown_timeout)
+            .await
+            .map_err(Error::Server)?;
+
+        pool.close().await;
+        tracing::info!("shutdown complete");
+        Ok(())
+    }
+
+    async fn migrate(self, config: KernelConfig) -> Result<(), Error> {
+        self.check_modules()?;
+        let pool = db::connect(&config.db).await.map_err(Error::Database)?;
+        self.run_migrations(&pool).await?;
+        pool.close().await;
+        Ok(())
+    }
+
+    async fn run_migrations(&self, pool: &PgPool) -> Result<(), Error> {
+        let mut set = MigrationSet::new();
+        for module in &self.modules {
+            if let Some(migrator) = module.migrations() {
+                set.add(module.name(), migrator)?;
+            }
+        }
+        let known = set.len();
+        set.run(pool).await?;
+        tracing::info!(known, "database migrations up to date");
+        Ok(())
+    }
+
+    fn check_modules(&self) -> Result<(), Error> {
+        let mut seen = HashSet::new();
+        for module in &self.modules {
+            if !seen.insert(module.name()) {
+                return Err(Error::DuplicateModule(module.name()));
+            }
+        }
+        Ok(())
+    }
+}
+
+fn cause_chain(err: &dyn std::error::Error) -> Option<String> {
+    let mut parts = Vec::new();
+    let mut current = err.source();
+    while let Some(e) = current {
+        parts.push(e.to_string());
+        current = e.source();
+    }
+    (!parts.is_empty()).then(|| parts.join(": "))
+}

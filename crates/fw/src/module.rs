@@ -1,0 +1,40 @@
+use std::sync::Arc;
+
+use axum::Router;
+use fw_kernel::KernelConfig;
+use sqlx::PgPool;
+use sqlx::migrate::Migrator;
+use tokio_util::sync::CancellationToken;
+
+/// Services the framework hands to every module.
+#[derive(Clone)]
+pub struct Ctx {
+    pub db: PgPool,
+    pub config: Arc<KernelConfig>,
+    /// Cancelled when the application starts shutting down. Long-running
+    /// tasks started by a module should stop when it fires.
+    pub shutdown: CancellationToken,
+}
+
+/// A business module registered with [`App`](crate::App).
+///
+/// Every method except [`name`](Module::name) has a default, so a module only
+/// implements what it uses. Methods will be added in later framework versions,
+/// always with a default, so existing modules keep compiling.
+pub trait Module: Send + Sync + 'static {
+    /// Unique, short, lowercase name, e.g. `"notes"`. Used in logs and errors.
+    fn name(&self) -> &'static str;
+
+    /// Routes of the module, with the module's own state already attached.
+    /// Paths are absolute, e.g. `/v1/notes`.
+    fn routes(&self, ctx: &Ctx) -> Router {
+        let _ = ctx;
+        Router::new()
+    }
+
+    /// Migrations of the module, usually
+    /// `static MIGRATOR: Migrator = sqlx::migrate!("./migrations");`.
+    fn migrations(&self) -> Option<&'static Migrator> {
+        None
+    }
+}

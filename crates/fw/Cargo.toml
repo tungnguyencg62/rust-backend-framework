@@ -1,0 +1,22 @@
+[package]
+name = "fw"
+description = "Application entry point: App builder, Module trait, CLI. Re-exports the fw-* crates."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+fw-kernel.workspace = true
+
+axum.workspace = true
+clap.workspace = true
+dotenvy.workspace = true
+sqlx.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+tracing.workspace = true
+
