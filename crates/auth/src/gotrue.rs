@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use jsonwebtoken::{EncodingKey, Header};
 use reqwest::StatusCode;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::claims::now_unix;
@@ -59,6 +59,21 @@ struct BanRequest<'a> {
     ban_duration: &'a str,
 }
 
+#[derive(Serialize)]
+struct CreateUserRequest<'a> {
+    email: &'a str,
+    password: &'a str,
+    email_confirm: bool,
+}
+
+/// The fields of a GoTrue user the framework uses.
+#[derive(Debug, Clone, Deserialize)]
+pub struct GoTrueUser {
+    pub id: Uuid,
+    #[serde(default)]
+    pub email: Option<String>,
+}
+
 impl GoTrueClient {
     pub fn new(config: &AuthConfig) -> Result<Self, GoTrueError> {
         let http = reqwest::Client::builder()
@@ -94,6 +109,41 @@ impl GoTrueClient {
         self.set_ban(user_id, "none").await
     }
 
+    /// Creates a user with a confirmed email. GoTrue answers 422 when the
+    /// email is already registered or the password is too weak.
+    pub async fn create_user(
+        &self,
+        email: &str,
+        password: &str,
+    ) -> Result<GoTrueUser, GoTrueError> {
+        let response = self
+            .http
+            .post(format!("{}/admin/users", self.base_url))
+            .bearer_auth(self.service_token()?)
+            .json(&CreateUserRequest {
+                email,
+                password,
+                email_confirm: true,
+            })
+            .send()
+            .await?;
+        Ok(ensure_success(response).await?.json().await?)
+    }
+
+    /// `None` if GoTrue has no user with this id.
+    pub async fn get_user(&self, user_id: Uuid) -> Result<Option<GoTrueUser>, GoTrueError> {
+        let response = self
+            .http
+            .get(format!("{}/admin/users/{user_id}", self.base_url))
+            .bearer_auth(self.service_token()?)
+            .send()
+            .await?;
+        if response.status() == StatusCode::NOT_FOUND {
+            return Ok(None);
+        }
+        Ok(Some(ensure_success(response).await?.json().await?))
+    }
+
     async fn set_ban(&self, user_id: Uuid, duration: &str) -> Result<(), GoTrueError> {
         let response = self
             .http
@@ -123,9 +173,13 @@ impl GoTrueClient {
 }
 
 async fn check(response: reqwest::Response) -> Result<(), GoTrueError> {
+    ensure_success(response).await.map(|_| ())
+}
+
+async fn ensure_success(response: reqwest::Response) -> Result<reqwest::Response, GoTrueError> {
     let status = response.status();
     if status.is_success() {
-        return Ok(());
+        return Ok(response);
     }
     let mut body = response.text().await.unwrap_or_default();
     if body.len() > MAX_ERROR_BODY {
