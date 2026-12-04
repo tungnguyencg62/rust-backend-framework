@@ -9,6 +9,8 @@
 
 pub mod claims;
 pub mod config;
+pub mod revocation;
 
 pub use claims::{Claims, JwtVerifier, TokenError};
 pub use config::{AuthConfig, FailMode};
+pub use revocation::{RedisRevocationStore, RevocationError, RevocationStore};
