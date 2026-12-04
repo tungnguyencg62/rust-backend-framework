@@ -1,0 +1,6 @@
+{
+  // Analyze every crate with all features, so code behind
+  // #[cfg(feature = "openapi")] (e.g. Module::openapi and the minimal example)
+  // is checked by the editor.
+  "rust-analyzer.cargo.features": "all"
+}
