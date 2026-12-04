@@ -8,6 +8,15 @@ rust-version.workspace = true
 [lints]
 workspace = true
 
+[features]
+# OpenAPI description of the admin routes.
+openapi = ["fw-kernel/openapi", "dep:utoipa"]
+
 [dependencies]
+fw-kernel.workspace = true
+
+serde.workspace = true
 sqlx.workspace = true
 thiserror.workspace = true
+utoipa = { workspace = true, optional = true }
+uuid.workspace = true

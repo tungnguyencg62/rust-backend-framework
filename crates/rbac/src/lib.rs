@@ -6,10 +6,16 @@
 //!
 //! See `docs/design.md`, section 6.
 
+pub mod config;
+pub mod error;
 pub mod permission;
 pub mod perms;
+pub mod store;
 
+pub use config::RbacConfig;
+pub use error::RbacError;
 pub use permission::{DeclarationError, Permission};
+pub use store::{PermissionInfo, Role, SyncReport, UserAccess};
 
 /// Migrations of the `fw.roles`, `fw.permissions`, `fw.role_permissions` and
 /// `fw.user_roles` tables.
