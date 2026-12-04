@@ -15,6 +15,7 @@ openapi = ["dep:utoipa"]
 [dependencies]
 async-trait.workspace = true
 axum.workspace = true
+redis.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sqlx.workspace = true

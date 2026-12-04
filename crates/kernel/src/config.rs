@@ -187,6 +187,8 @@ impl FromStr for AppEnv {
 /// | `DB_MAX_CONNECTIONS` | `10` |
 /// | `DB_ACQUIRE_TIMEOUT_SECS` | `5` |
 /// | `DB_MIGRATE_ON_START` | `true` |
+/// | `REDIS_URL` | required |
+/// | `REDIS_TIMEOUT_MS` | `2000` |
 ///
 /// The log filter comes from `RUST_LOG` (default
 /// [`DEFAULT_FILTER`](crate::logging::DEFAULT_FILTER)).
@@ -199,6 +201,14 @@ pub struct KernelConfig {
     /// How long to wait for in-flight work after a shutdown signal.
     pub shutdown_timeout: Duration,
     pub db: DbConfig,
+    pub redis: RedisConfig,
+}
+
+#[derive(Debug, Clone)]
+pub struct RedisConfig {
+    pub url: Secret,
+    /// Timeout for connecting and for each command.
+    pub timeout: Duration,
 }
 
 #[derive(Debug, Clone)]
@@ -235,6 +245,13 @@ impl KernelConfig {
                     max_connections,
                     acquire_timeout: env.secs("DB_ACQUIRE_TIMEOUT_SECS", 5),
                     migrate_on_start: env.or("DB_MIGRATE_ON_START", true),
+                },
+                redis: RedisConfig {
+                    url: env.required("REDIS_URL"),
+                    timeout: Duration::from_millis(env.or(
+                        "REDIS_TIMEOUT_MS",
+                        crate::redis::DEFAULT_TIMEOUT.as_millis() as u64,
+                    )),
                 },
             }
         })
