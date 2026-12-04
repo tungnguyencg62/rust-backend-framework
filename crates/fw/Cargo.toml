@@ -10,14 +10,21 @@ workspace = true
 
 [features]
 # OpenAPI document at /openapi.json and Swagger UI at /docs.
-openapi = ["fw-kernel/openapi", "dep:utoipa", "dep:utoipa-swagger-ui"]
+openapi = [
+    "fw-kernel/openapi",
+    "fw-auth/openapi",
+    "dep:utoipa",
+    "dep:utoipa-swagger-ui",
+]
 
 [dependencies]
+fw-auth.workspace = true
 fw-kernel.workspace = true
 
 axum.workspace = true
 clap.workspace = true
 dotenvy.workspace = true
+redis.workspace = true
 sqlx.workspace = true
 thiserror.workspace = true
 tokio.workspace = true

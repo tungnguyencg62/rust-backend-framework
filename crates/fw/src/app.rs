@@ -3,9 +3,12 @@ use std::net::SocketAddr;
 use std::process::ExitCode;
 use std::sync::Arc;
 
+use axum::Extension;
+use fw_auth::{Auth, AuthConfig, RedisRevocationStore};
 use fw_kernel::health::{self, HealthCheck, PostgresCheck};
 use fw_kernel::migrate::{MigrationError, MigrationSet};
-use fw_kernel::{ConfigError, KernelConfig, db, logging, request, server, shutdown};
+use fw_kernel::redis::{RedisCheck, RedisError};
+use fw_kernel::{BoxError, ConfigError, KernelConfig, db, logging, request, server, shutdown};
 use sqlx::PgPool;
 use tokio_util::sync::CancellationToken;
 
@@ -23,6 +26,10 @@ pub enum Error {
     Database(#[source] sqlx::Error),
     #[error("database migration failed")]
     Migration(#[from] MigrationError),
+    #[error("cannot connect to Redis")]
+    Redis(#[source] RedisError),
+    #[error("cannot initialize authentication")]
+    Auth(#[source] BoxError),
     #[error("http server failed")]
     Server(#[source] std::io::Error),
 }
@@ -109,6 +116,12 @@ impl AppBuilder {
 
     async fn serve(self, config: KernelConfig) -> Result<(), Error> {
         self.check_modules()?;
+        // Read every config before connecting anywhere, so all mistakes show up at once.
+        let auth_config = AuthConfig::from_env()?;
+        #[cfg(feature = "openapi")]
+        let docs_enabled =
+            fw_kernel::Env::parse(|env| env.or("DOCS_ENABLED", !config.env.is_production()))?;
+
         tracing::info!(
             app = self.name,
             version = self.version,
@@ -124,22 +137,29 @@ impl AppBuilder {
             tracing::info!("DB_MIGRATE_ON_START=false, skipping migrations");
         }
 
+        let redis = fw_kernel::redis::connect(&config.redis)
+            .await
+            .map_err(Error::Redis)?;
+        let revocation = Arc::new(RedisRevocationStore::new(redis.clone()));
+        let auth = Auth::new(auth_config, revocation).map_err(Error::Auth)?;
+
         let shutdown_token = CancellationToken::new();
         shutdown::spawn_signal_handler(shutdown_token.clone());
-
-        #[cfg(feature = "openapi")]
-        let docs_enabled =
-            fw_kernel::Env::parse(|env| env.or("DOCS_ENABLED", !config.env.is_production()))?;
 
         let config = Arc::new(config);
         let ctx = Ctx {
             db: pool.clone(),
+            redis: redis.clone(),
+            auth: auth.clone(),
             config: config.clone(),
             shutdown: shutdown_token.clone(),
         };
 
-        let checks: Vec<Arc<dyn HealthCheck>> = vec![Arc::new(PostgresCheck(pool.clone()))];
-        let mut router = health::router(checks);
+        let checks: Vec<Arc<dyn HealthCheck>> = vec![
+            Arc::new(PostgresCheck(pool.clone())),
+            Arc::new(RedisCheck(redis)),
+        ];
+        let mut router = health::router(checks).merge(fw_auth::routes::router());
         for module in &self.modules {
             router = router.merge(module.routes(&ctx));
         }
@@ -151,7 +171,8 @@ impl AppBuilder {
             tracing::info!("API docs at /docs, document at /openapi.json");
         }
 
-        let router = request::wrap(router);
+        // Every route can extract AuthUser, whatever its state type.
+        let router = request::wrap(router.layer(Extension(auth)));
         let addr = SocketAddr::new(config.host, config.port);
         server::serve(router, addr, shutdown_token, config.shutdown_timeout)
             .await

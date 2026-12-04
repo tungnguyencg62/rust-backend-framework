@@ -1,7 +1,9 @@
 use std::sync::Arc;
 
 use axum::Router;
+use fw_auth::Auth;
 use fw_kernel::KernelConfig;
+use redis::aio::ConnectionManager;
 use sqlx::PgPool;
 use sqlx::migrate::Migrator;
 use tokio_util::sync::CancellationToken;
@@ -10,6 +12,11 @@ use tokio_util::sync::CancellationToken;
 #[derive(Clone)]
 pub struct Ctx {
     pub db: PgPool,
+    /// Shared Redis connection; reconnects automatically, cheap to clone.
+    pub redis: ConnectionManager,
+    /// Logout, ban and unban. Handlers get the current user with the
+    /// [`AuthUser`](fw_auth::AuthUser) extractor instead.
+    pub auth: Auth,
     pub config: Arc<KernelConfig>,
     /// Cancelled when the application starts shutting down. Long-running
     /// tasks started by a module should stop when it fires.
