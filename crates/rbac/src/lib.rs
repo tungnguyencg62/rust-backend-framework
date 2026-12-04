@@ -1,8 +1,12 @@
 //! Role-based access control.
 //!
-//! Planned contents (see `docs/design.md`, section 6):
-//! - `Permission` declared by modules in code
-//! - tables `fw.roles`, `fw.permissions`, `fw.role_permissions`, `fw.user_roles`
-//! - permission sync at startup
-//! - `Principal` extractor with `has` / `require`
-//! - Redis cache of user permissions
+//! - Permissions are declared in code ([`Permission`]).
+//! - Roles, their permissions and role assignments live in PostgreSQL
+//!   (schema `fw`) and are managed by admins at runtime.
+//!
+//! See `docs/design.md`, section 6.
+
+pub mod permission;
+pub mod perms;
+
+pub use permission::{DeclarationError, Permission};
