@@ -1,5 +1,5 @@
 //! Smallest application using the framework: one module with migrations,
-//! public and authenticated routes, and an OpenAPI description.
+//! permissions, public and authenticated routes, and an OpenAPI description.
 //!
 //! ```sh
 //! DATABASE_URL=postgres://... REDIS_URL=redis://... JWT_SECRET=... GOTRUE_URL=http://127.0.0.1:9999 \
@@ -21,6 +21,21 @@ use uuid::Uuid;
 
 static MIGRATOR: Migrator = sqlx::migrate!("examples/minimal/migrations");
 
+/// Permissions of the module. `granted_to_member` ones work for every
+/// signed-in user out of the box; `DELETE_ANY` must be granted by an admin.
+mod perms {
+    use fw::Permission;
+
+    pub const CREATE: Permission =
+        Permission::new("greetings:create", "Create greetings").granted_to_member();
+    pub const DELETE: Permission =
+        Permission::new("greetings:delete", "Delete own greetings").granted_to_member();
+    pub const DELETE_ANY: Permission =
+        Permission::new("greetings:delete_any", "Delete any greeting");
+
+    pub const ALL: &[Permission] = &[CREATE, DELETE, DELETE_ANY];
+}
+
 struct GreetingsModule;
 
 impl Module for GreetingsModule {
@@ -31,12 +46,16 @@ impl Module for GreetingsModule {
     fn routes(&self, ctx: &Ctx) -> Router {
         Router::new()
             .route("/v1/greetings", get(list).post(create))
-            .route("/v1/greetings/{id}", get(get_one))
+            .route("/v1/greetings/{id}", get(get_one).delete(delete_one))
             .with_state(GreetingsState { db: ctx.db.clone() })
     }
 
     fn migrations(&self) -> Option<&'static Migrator> {
         Some(&MIGRATOR)
+    }
+
+    fn permissions(&self) -> &'static [Permission] {
+        perms::ALL
     }
 
     fn openapi(&self) -> Option<utoipa::openapi::OpenApi> {
@@ -46,7 +65,7 @@ impl Module for GreetingsModule {
 
 #[derive(OpenApi)]
 #[openapi(
-    paths(list, create, get_one),
+    paths(list, create, get_one, delete_one),
     components(schemas(Greeting, NewGreeting))
 )]
 struct ApiDoc;
@@ -97,7 +116,7 @@ async fn list(
     Ok(Json(rows))
 }
 
-/// Requires a signed-in user.
+/// Requires `greetings:create`.
 #[utoipa::path(
     post,
     path = "/v1/greetings",
@@ -106,14 +125,16 @@ async fn list(
     responses(
         (status = 201, body = Greeting),
         (status = 401, body = ErrorBody),
+        (status = 403, body = ErrorBody),
         (status = 422, body = ErrorBody),
     )
 )]
 async fn create(
     State(s): State<GreetingsState>,
-    user: AuthUser,
+    principal: Principal,
     Json(body): Json<NewGreeting>,
 ) -> AppResult<(StatusCode, Json<Greeting>)> {
+    principal.require(perms::CREATE)?;
     let text = body.text.trim();
     if text.is_empty() || text.len() > 200 {
         return Err(AppError::validation(vec![FieldError {
@@ -127,7 +148,7 @@ async fn create(
          RETURNING id, text, author_id",
     )
     .bind(text)
-    .bind(user.id())
+    .bind(principal.user_id())
     .fetch_one(&s.db)
     .await?;
     row.mine = true;
@@ -153,6 +174,47 @@ async fn get_one(
         .await?
         .map(Json)
         .ok_or_else(|| AppError::not_found("greeting"))
+}
+
+/// Own greetings with `greetings:delete`, any greeting with
+/// `greetings:delete_any`. Answers 404 when not allowed, so the caller cannot
+/// tell whether the greeting exists.
+#[utoipa::path(
+    delete,
+    path = "/v1/greetings/{id}",
+    params(("id" = Uuid, Path)),
+    security(("bearer_auth" = [])),
+    responses(
+        (status = 204, description = "deleted"),
+        (status = 401, body = ErrorBody),
+        (status = 404, body = ErrorBody),
+    )
+)]
+async fn delete_one(
+    State(s): State<GreetingsState>,
+    principal: Principal,
+    Path(id): Path<Uuid>,
+) -> AppResult<StatusCode> {
+    let author: Option<Option<Uuid>> =
+        sqlx::query_scalar("SELECT author_id FROM example_greetings WHERE id = $1")
+            .bind(id)
+            .fetch_optional(&s.db)
+            .await?;
+    let allowed = match author {
+        None => false,
+        Some(author) => {
+            principal.has(perms::DELETE_ANY)
+                || (principal.has(perms::DELETE) && author == Some(principal.user_id()))
+        }
+    };
+    if !allowed {
+        return Err(AppError::not_found("greeting"));
+    }
+    sqlx::query("DELETE FROM example_greetings WHERE id = $1")
+        .bind(id)
+        .execute(&s.db)
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 #[tokio::main]
