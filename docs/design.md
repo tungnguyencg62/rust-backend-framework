@@ -44,18 +44,19 @@ Trait `Module` cần nhắc tới kiểu của nhiều crate (`Permission` của
 
 ### Trait Module
 
-Mọi Business Module đăng ký với framework qua một trait. Module nhận `Ctx`, tự tạo state riêng và trả về `Router` đã gắn state. Không có một `AppState` chung chứa mọi thứ. Hiện `Ctx` có `db`, `redis`, `auth`, `config`, `shutdown`; các phase sau thêm jobs, realtime, rbac.
+Mọi Business Module đăng ký với framework qua một trait. Module nhận `Ctx`, tự tạo state riêng và trả về `Router` đã gắn state. Không có một `AppState` chung chứa mọi thứ. Hiện `Ctx` có `db`, `redis`, `auth`, `rbac`, `config`, `shutdown`; các phase sau thêm jobs, realtime.
 
-Mọi method trừ `name` đều có mặc định. Phiên bản framework sau thêm method mới luôn kèm mặc định, nên module cũ vẫn biên dịch được. Bản hiện tại (Phase 1) có `name`, `routes`, `migrations`, `openapi`; các method còn lại được thêm ở phase tương ứng.
+Mọi method trừ `name` đều có mặc định. Phiên bản framework sau thêm method mới luôn kèm mặc định, nên module cũ vẫn biên dịch được. Bản hiện tại có `name`, `routes`, `migrations`, `permissions`, `openapi`; các method còn lại được thêm ở phase tương ứng.
 
 ```rust
 trait Module: Send + Sync + 'static {
     fn name(&self) -> &'static str;
     fn routes(&self, ctx: &Ctx) -> Router { Router::new() }
     fn migrations(&self) -> Option<&'static Migrator> { None }
+    fn permissions(&self) -> &'static [Permission] { &[] }
     #[cfg(feature = "openapi")]
     fn openapi(&self) -> Option<utoipa::openapi::OpenApi> { None }
-    fn permissions(&self) -> &'static [Permission] { &[] }
+    // Phase sau:
     fn jobs(&self) -> Vec<JobHandler> { vec![] }
     fn schedules(&self) -> Vec<Schedule> { vec![] }
     fn channel_policies(&self) -> Vec<ChannelPolicy> { vec![] }
@@ -137,15 +138,16 @@ Postgres server
 
 ### CLI
 
-Một binary duy nhất. Không có subcommand thì là `serve`. Phase 1 có `serve` và `migrate`; các lệnh còn lại được thêm ở phase tương ứng.
+Một binary duy nhất. Không có subcommand thì là `serve`. Hiện có `serve`, `migrate`, `create-admin`, `grant-role`, `revoke-role`; các lệnh còn lại được thêm ở phase tương ứng.
 
 ```
 app serve                 # API + worker (mặc định)
 app serve --no-jobs       # chỉ API
 app worker                # chỉ worker
 app migrate               # chạy migration rồi thoát
-app create-admin --email <email> --password <password>
+app create-admin --email <email> [--password <password>]
 app grant-role --user-id <uuid> --role <role>
+app revoke-role --user-id <uuid> --role <role>
 app jobs list --dead
 app jobs retry <job_id>
 ```
@@ -181,7 +183,7 @@ app jobs retry <job_id>
 - **TTL của mục thu hồi** = `JWT_MAX_LIFETIME_SECS + JWT_LEEWAY_SECS + GOTRUE_TIMEOUT_SECS` (mặc định 335 giây), dùng chung cho logout và ban. Lý do: trong lúc chờ GoTrue trả lời, client vẫn có thể refresh và nhận token mới mang cùng `session_id`/`user_id`; token đó sống thêm tối đa `max_lifetime + leeway` tính từ lúc đó. Bản cũ dùng thời gian còn lại của token cho logout và bỏ qua leeway, nên có khe hở.
 - Key Redis: `fw:revoked:sid:<session_id>`, `fw:revoked:uid:<user_id>`.
 - Admin gọi GoTrue bằng token `service_role` tự ký, sống 60 giây.
-- Route có sẵn: `GET /v1/auth/me`, `POST /v1/auth/logout`. **Ban/unban chưa có route** ở Phase 2, vì cần kiểm tra quyền `fw.users:ban` của Phase 3; hiện gọi qua `ctx.auth.ban_user(...)`.
+- Route có sẵn: `GET /v1/auth/me`, `POST /v1/auth/logout`. Ban/unban qua route admin của RBAC (mục 6, quyền `fw.users:ban`) hoặc từ code qua `ctx.auth.ban_user(...)`.
 - Ngắt kết nối Centrifugo khi logout/ban sẽ được thêm ở Phase 6, khi có crate realtime.
 
 ### Khi Redis lỗi
@@ -221,51 +223,108 @@ RolePerm    editor → posts:update    ← admin gán permission cho role
 UserRole    user An → editor         ← admin gán role cho user
 ```
 
-Code chỉ biết tới permission. Role là dữ liệu, admin thêm role mới không cần deploy lại.
+Code chỉ biết tới permission. Role là dữ liệu, admin thêm role mới không cần deploy lại. Quyền được đọc từ DB (qua cache) ở mỗi request, không nằm trong JWT, nên đổi quyền có hiệu lực ngay.
 
 ### Bảng
 
+Migration của framework: `crates/rbac/migrations/`, chạy trước migration của module trong cùng chuỗi (nguồn `fw`).
+
 ```sql
-fw.roles            (id, name UNIQUE, description, is_superuser, is_system)
-fw.permissions      (code PK, description, module)
-fw.role_permissions (role_id, permission_code)
-fw.user_roles       (user_id UUID, role_id)   -- user_id từ GoTrue, không có FK
+fw.roles            (name PK, description, is_superuser, is_system, created_at)
+fw.permissions      (code PK, description, module, created_at)
+fw.role_permissions (role_name → fw.roles, permission_code → fw.permissions)  -- ON DELETE CASCADE
+fw.user_roles       (user_id UUID, role_name → fw.roles, created_at)          -- user_id từ GoTrue, không có FK
 ```
+
+- Role được định danh bằng **tên** (khóa chính), không dùng id UUID như bản thiết kế đầu. Lý do: bảng đọc được ngay trong Adminer, URL API dùng tên (`/v1/admin/roles/editor`). Đổi tên role không được hỗ trợ.
+- Tên role: `^[a-z][a-z0-9_-]{0,63}$`.
 
 ### Quy ước
 
-- Permission có dạng `tài_nguyên:hành_động`. Permission của framework có prefix `fw.` (ví dụ `fw.users:ban`, `fw.roles:manage`).
-- Module khai báo permission trong code. Lúc khởi động, framework ghi chúng vào `fw.permissions`.
-- Permission bị xóa khỏi code **không** tự bị xóa khỏi DB, chỉ log cảnh báo (bản cũ có thể vẫn đang chạy khi deploy cuốn chiếu).
-- Role hệ thống:
+- Permission có dạng `tài_nguyên:hành_động`: tài nguyên gồm một hoặc nhiều đoạn nối bằng `.`, mỗi đoạn và hành động là chữ thường, số, `_`, bắt đầu bằng chữ; tối đa 100 ký tự.
+- Permission của framework có prefix `fw.`: `fw.users:ban`, `fw.roles:manage`. Module dùng prefix này thì app dừng lúc khởi động.
+- Module khai báo permission bằng hằng `Permission::new(code, description)` và trả về từ `Module::permissions()`. Lúc khởi động, framework kiểm tra định dạng, trùng lặp giữa các module, rồi upsert vào `fw.permissions` (cập nhật mô tả nếu đổi).
+- **`granted_to_member()`**: permission được gán cho `member` **lần đầu** được đăng ký. Admin bỏ đi thì lần khởi động sau không gán lại. Nhờ vậy app mới deploy dùng được ngay mà không cần admin cấu hình.
+- Permission bị xóa khỏi code **không** tự bị xóa khỏi DB, chỉ log cảnh báo danh sách (bản cũ có thể vẫn đang chạy khi deploy cuốn chiếu).
+- Tên module `fw` dành riêng cho framework.
+- Role hệ thống (không xóa được):
   - `admin`: `is_superuser`, luôn qua mọi kiểm tra.
-  - `member`: mọi user đã đăng nhập tự có, không cần row trong `fw.user_roles`.
-- Quyền của user được cache trong Redis với TTL ngắn, xóa cache khi đổi role.
-- Admin đầu tiên tạo bằng `app create-admin`: ký token `service_role`, gọi `POST /admin/users` của GoTrue, rồi ghi `fw.user_roles`.
+  - `member`: mọi user đã đăng nhập tự có, không cần row trong `fw.user_roles`, không gán hay gỡ được.
+- Luôn phải còn ít nhất một user có role `admin`: gỡ admin cuối cùng trả 409 `rbac.last_admin`. Các lần gỡ đồng thời được tuần tự hóa bằng `FOR UPDATE` trên role superuser.
+- Gán role kiểm tra user có tồn tại trong GoTrue (vì không có FK).
+
+### Cache quyền
+
+- Quyền hiệu lực của user (role, superuser, danh sách permission) được cache trong Redis, key `fw:rbac:access:<epoch>:<user_id>`, TTL `RBAC_CACHE_TTL_SECS` (mặc định 60, `0` để tắt).
+- **Vô hiệu hóa bằng epoch**: mọi thay đổi (quyền của role, gán/gỡ role, xóa role, permission mới lúc khởi động) tăng `fw:rbac:epoch` **sau khi** commit DB. Mọi mục cache cũ không còn được đọc. Đọc epoch và mục cache trong một lần gọi Redis (Lua script).
+- Không có race: request đọc epoch **trước** khi đọc DB. Nếu thay đổi commit ở giữa, kết quả cũ được ghi dưới epoch cũ, không ai đọc nữa.
+- Redis lỗi hoặc chậm hơn `RBAC_CACHE_TIMEOUT_MS` (mặc định 100 ms): đọc thẳng DB, log `warn`. Lỗi cache không bao giờ từ chối quyền.
+- Không tăng được epoch (Redis lỗi lúc admin đổi quyền): log `warn`, thay đổi có hiệu lực khi cache hết hạn (tối đa TTL).
+- Script dùng tên key động, chỉ hỗ trợ Redis đơn (không Redis Cluster).
 
 ### Kiểm tra trong handler
 
 Framework lo quyền theo **loại hành động**. Kiểm tra **quyền sở hữu** bản ghi do module tự làm.
 
 ```rust
-pub const UPDATE:     Permission = Permission::new("posts:update",     "Sửa bài viết của chính mình");
-pub const UPDATE_ANY: Permission = Permission::new("posts:update_any", "Sửa bài viết của bất kỳ ai");
+mod perms {
+    use fw::Permission;
+    pub const CREATE:     Permission = Permission::new("posts:create", "Create posts").granted_to_member();
+    pub const UPDATE:     Permission = Permission::new("posts:update", "Edit own posts").granted_to_member();
+    pub const UPDATE_ANY: Permission = Permission::new("posts:update_any", "Edit any post");
+    pub const ALL: &[Permission] = &[CREATE, UPDATE, UPDATE_ANY];
+}
 
-async fn update_post(principal: Principal, /* ... */) -> Result<_, AppError> {
+impl Module for PostsModule {
+    fn permissions(&self) -> &'static [Permission] { perms::ALL }
+    // ...
+}
+
+async fn update_post(principal: Principal, /* ... */) -> AppResult<...> {
     let post = /* ... */;
     let allowed = principal.has(perms::UPDATE_ANY)
         || (principal.has(perms::UPDATE) && post.author_id == principal.user_id());
     if !allowed {
-        return Err(AppError::forbidden("không có quyền sửa bài viết này"));
+        return Err(AppError::not_found("post"));   // 404, không lộ việc bản ghi tồn tại
     }
     // ...
 }
 
-// Trường hợp đơn giản:
+// Trường hợp đơn giản: 403 forbidden "missing permission 'posts:create'"
 principal.require(perms::CREATE)?;
 ```
 
-Kiểu marker type `RequireRole<Merchant>` của dự án cũ được thay bằng `Principal`, vì kiểu marker không kết hợp được với kiểm tra sở hữu.
+- `Principal` = `AuthUser` + quyền đã nạp. `Option<Principal>` cho route khách cũng dùng được. Như `AuthUser`, extractor dùng được với mọi kiểu state (lấy `Rbac` từ request extensions) và cache kết quả trong request.
+- Kiểu marker type `RequireRole<Merchant>` của dự án cũ được thay bằng `Principal`, vì kiểu marker không kết hợp được với kiểm tra sở hữu.
+
+### Route có sẵn
+
+| Route | Quyền | Ghi chú |
+|---|---|---|
+| `GET /v1/auth/me/access` | đã đăng nhập | role, superuser, permission của mình, để frontend ẩn/hiện chức năng |
+| `GET /v1/admin/permissions` | `fw.roles:manage` | |
+| `GET, POST /v1/admin/roles` | `fw.roles:manage` | tạo role: `{name, description}`, 201; trùng tên 409 `rbac.role_exists` |
+| `GET, DELETE /v1/admin/roles/{name}` | `fw.roles:manage` | xóa role hệ thống: 409 `rbac.system_role` |
+| `PUT /v1/admin/roles/{name}/permissions` | `fw.roles:manage` | `{permissions: [...]}` thay toàn bộ; code không tồn tại: 422 |
+| `GET /v1/admin/users/{user_id}/roles` | `fw.roles:manage` | role gán trực tiếp (không liệt kê `member`) |
+| `PUT, DELETE /v1/admin/users/{user_id}/roles/{name}` | `fw.roles:manage` | idempotent, 204 |
+| `POST /v1/admin/users/{user_id}/ban` | `fw.users:ban` | body tùy chọn `{duration: "24h"}`, mặc định vĩnh viễn; tự ban mình: 409 `rbac.cannot_ban_self` |
+| `POST /v1/admin/users/{user_id}/unban` | `fw.users:ban` | |
+
+Đến Phase 4, các route này tự parse JSON body và UUID trong path để trả lỗi theo format chuẩn; Phase 4 sẽ chuyển sang extractor của `fw-http`.
+
+### CLI
+
+- `app create-admin --email <email> [--password <password>]`: không có `--password` thì đọc mật khẩu từ stdin (tránh lưu vào shell history; khi gõ tay vẫn hiện chữ). Tạo user trong GoTrue với email đã xác nhận, rồi gán `admin`. Email đã tồn tại: GoTrue trả 422, dùng `grant-role` thay thế.
+- `app grant-role --user-id <uuid> --role <role>`, `app revoke-role --user-id <uuid> --role <role>`.
+- Các lệnh này chạy migration trước (trừ khi `DB_MIGRATE_ON_START=false`), nên dùng được trên DB trống.
+
+### Biến môi trường của RBAC
+
+| Biến | Mặc định |
+|---|---|
+| `RBAC_CACHE_TTL_SECS` | `60`, `0` để tắt cache |
+| `RBAC_CACHE_TIMEOUT_MS` | `100` |
 
 ## 7. REST API
 
