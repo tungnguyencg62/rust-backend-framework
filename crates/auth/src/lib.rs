@@ -10,6 +10,7 @@
 pub mod claims;
 pub mod config;
 pub mod error;
+pub mod extractor;
 pub mod gotrue;
 pub mod revocation;
 mod service;
