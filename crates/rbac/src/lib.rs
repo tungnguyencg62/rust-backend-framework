@@ -11,6 +11,7 @@ pub mod error;
 pub mod permission;
 pub mod perms;
 mod principal;
+pub mod routes;
 mod service;
 pub mod store;
 
