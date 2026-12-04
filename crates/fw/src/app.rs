@@ -127,6 +127,10 @@ impl AppBuilder {
         let shutdown_token = CancellationToken::new();
         shutdown::spawn_signal_handler(shutdown_token.clone());
 
+        #[cfg(feature = "openapi")]
+        let docs_enabled =
+            fw_kernel::Env::parse(|env| env.or("DOCS_ENABLED", !config.env.is_production()))?;
+
         let config = Arc::new(config);
         let ctx = Ctx {
             db: pool.clone(),
@@ -138,6 +142,13 @@ impl AppBuilder {
         let mut router = health::router(checks);
         for module in &self.modules {
             router = router.merge(module.routes(&ctx));
+        }
+
+        #[cfg(feature = "openapi")]
+        if docs_enabled {
+            let doc = crate::docs::build(self.name, self.version, &self.modules);
+            router = router.merge(crate::docs::router(doc));
+            tracing::info!("API docs at /docs, document at /openapi.json");
         }
 
         let router = request::wrap(router);

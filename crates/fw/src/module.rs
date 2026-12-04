@@ -37,4 +37,10 @@ pub trait Module: Send + Sync + 'static {
     fn migrations(&self) -> Option<&'static Migrator> {
         None
     }
+
+    /// OpenAPI description of the module's routes, merged into `/openapi.json`.
+    #[cfg(feature = "openapi")]
+    fn openapi(&self) -> Option<utoipa::openapi::OpenApi> {
+        None
+    }
 }

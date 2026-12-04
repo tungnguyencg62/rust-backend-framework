@@ -8,6 +8,10 @@ rust-version.workspace = true
 [lints]
 workspace = true
 
+[features]
+# OpenAPI document at /openapi.json and Swagger UI at /docs.
+openapi = ["fw-kernel/openapi", "dep:utoipa", "dep:utoipa-swagger-ui"]
+
 [dependencies]
 fw-kernel.workspace = true
 
@@ -19,4 +23,5 @@ thiserror.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
 tracing.workspace = true
-
+utoipa = { workspace = true, optional = true }
+utoipa-swagger-ui = { workspace = true, optional = true }

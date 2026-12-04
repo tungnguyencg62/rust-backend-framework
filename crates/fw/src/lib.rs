@@ -23,9 +23,14 @@
 //!         .await
 //! }
 //! ```
+//!
+//! Feature `openapi` adds [`Module::openapi`], `/openapi.json` and a
+//! Swagger UI at `/docs`.
 
 mod app;
 mod cli;
+#[cfg(feature = "openapi")]
+mod docs;
 mod module;
 
 pub use app::{App, AppBuilder, Error};
@@ -39,6 +44,8 @@ pub use fw_kernel::{AppError, FieldError};
 /// Re-exported so that modules use the same versions as the framework.
 pub use axum;
 pub use sqlx;
+#[cfg(feature = "openapi")]
+pub use utoipa;
 
 /// Items most modules need.
 pub mod prelude {
