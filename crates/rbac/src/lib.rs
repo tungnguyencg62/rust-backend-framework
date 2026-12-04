@@ -10,12 +10,14 @@ pub mod config;
 pub mod error;
 pub mod permission;
 pub mod perms;
+mod principal;
 mod service;
 pub mod store;
 
 pub use config::RbacConfig;
 pub use error::RbacError;
 pub use permission::{DeclarationError, Permission};
+pub use principal::Principal;
 pub use service::Rbac;
 pub use store::{PermissionInfo, Role, SyncReport, UserAccess};
 

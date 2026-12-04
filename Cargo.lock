@@ -939,6 +939,8 @@ dependencies = [
 name = "fw-rbac"
 version = "0.1.0"
 dependencies = [
+ "axum",
+ "fw-auth",
  "fw-kernel",
  "redis",
  "serde",
