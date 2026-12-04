@@ -12,9 +12,13 @@ pub mod config;
 pub mod error;
 pub mod gotrue;
 pub mod revocation;
+mod service;
+mod user;
 
 pub use claims::{Claims, JwtVerifier, TokenError};
 pub use config::{AuthConfig, FailMode};
 pub use error::AuthError;
 pub use gotrue::{GoTrueClient, GoTrueError};
 pub use revocation::{RedisRevocationStore, RevocationError, RevocationStore};
+pub use service::Auth;
+pub use user::AuthUser;

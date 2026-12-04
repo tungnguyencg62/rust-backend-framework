@@ -93,9 +93,14 @@ impl AuthConfig {
         })
     }
 
-    /// How long a revocation entry must live to outlast every token issued
-    /// before it: the longest token lifetime plus the clock leeway.
+    /// How long a revocation entry must live to outlast every token that can
+    /// carry the revoked session or user.
+    ///
+    /// Logout and ban write the entry first, then call GoTrue. Until GoTrue
+    /// answers, the client may still refresh and receive a new token, which
+    /// lives `jwt_max_lifetime` (+ `jwt_leeway`) from then. The GoTrue call
+    /// takes at most `gotrue_timeout`, so the entry covers all three.
     pub fn revocation_ttl(&self) -> Duration {
-        self.jwt_max_lifetime + self.jwt_leeway
+        self.jwt_max_lifetime + self.jwt_leeway + self.gotrue_timeout
     }
 }
