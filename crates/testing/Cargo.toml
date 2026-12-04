@@ -1,0 +1,11 @@
+[package]
+name = "fw-testing"
+description = "Test helpers: fake JWTs, Principal builders, mock stores"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]

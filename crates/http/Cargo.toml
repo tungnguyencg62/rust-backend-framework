@@ -1,0 +1,11 @@
+[package]
+name = "fw-http"
+description = "HTTP utilities: JSON extractors, validation, pagination, CORS, rate limit, request id"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]

@@ -1,0 +1,11 @@
+[package]
+name = "fw-auth"
+description = "Authentication: GoTrue client, JWT verification, AuthUser extractor, session revocation"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]

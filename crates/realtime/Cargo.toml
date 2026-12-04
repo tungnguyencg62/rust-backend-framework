@@ -1,0 +1,11 @@
+[package]
+name = "fw-realtime"
+description = "Realtime with Centrifugo: publish via outbox, connection and subscription tokens, channel policies"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]

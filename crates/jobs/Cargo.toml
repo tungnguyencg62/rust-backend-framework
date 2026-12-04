@@ -1,0 +1,11 @@
+[package]
+name = "fw-jobs"
+description = "Background jobs on PostgreSQL: queue, retry, cron, worker"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
