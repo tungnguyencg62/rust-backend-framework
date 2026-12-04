@@ -12,3 +12,5 @@
 //! - [`health`]: `/health` and `/ready` endpoints
 //! - [`server`]: HTTP server with graceful shutdown
 //! - [`shutdown`]: OS signal handling
+pub mod logging;
+
