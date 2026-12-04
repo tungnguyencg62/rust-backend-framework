@@ -1,4 +1,5 @@
 use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
+use uuid::Uuid;
 
 #[derive(Parser)]
 pub struct Cli {
@@ -6,12 +7,35 @@ pub struct Cli {
     pub command: Option<Command>,
 }
 
-#[derive(Subcommand, Clone, Copy)]
+#[derive(Subcommand)]
 pub enum Command {
     /// Start the HTTP server (default when no command is given)
     Serve,
     /// Apply pending database migrations and exit
     Migrate,
+    /// Create a GoTrue user with a confirmed email and give it the admin role
+    CreateAdmin {
+        #[arg(long)]
+        email: String,
+        /// Read from stdin when omitted. A value given here may end up in the
+        /// shell history.
+        #[arg(long)]
+        password: Option<String>,
+    },
+    /// Assign a role to an existing user
+    GrantRole {
+        #[arg(long)]
+        user_id: Uuid,
+        #[arg(long)]
+        role: String,
+    },
+    /// Remove a role from a user
+    RevokeRole {
+        #[arg(long)]
+        user_id: Uuid,
+        #[arg(long)]
+        role: String,
+    },
 }
 
 /// Parses the process arguments. Exits the process on `--help`, `--version`

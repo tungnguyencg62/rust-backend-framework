@@ -33,12 +33,12 @@ tokio.workspace = true
 tokio-util.workspace = true
 tracing.workspace = true
 utoipa = { workspace = true, optional = true }
+uuid.workspace = true
 utoipa-swagger-ui = { workspace = true, optional = true }
 
 [dev-dependencies]
 serde.workspace = true
 utoipa.workspace = true
-uuid.workspace = true
 
 [[example]]
 name = "minimal"

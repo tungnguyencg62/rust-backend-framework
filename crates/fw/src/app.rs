@@ -4,15 +4,16 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use axum::Extension;
-use fw_auth::{Auth, AuthConfig, RedisRevocationStore};
+use fw_auth::{Auth, AuthConfig, GoTrueClient, GoTrueError, RedisRevocationStore};
 use fw_kernel::health::{self, HealthCheck, PostgresCheck};
 use fw_kernel::migrate::{MigrationError, MigrationSet};
 use fw_kernel::redis::{RedisCheck, RedisError};
 use fw_kernel::{BoxError, ConfigError, KernelConfig, db, logging, request, server, shutdown};
 use fw_rbac::permission::{self, DeclarationError, FRAMEWORK_SOURCE};
-use fw_rbac::{Permission, Rbac, RbacConfig, RbacError};
+use fw_rbac::{ADMIN_ROLE, Permission, Rbac, RbacConfig, RbacError};
 use sqlx::PgPool;
 use tokio_util::sync::CancellationToken;
+use uuid::Uuid;
 
 use crate::cli::{self, Command};
 use crate::{Ctx, Module};
@@ -36,8 +37,12 @@ pub enum Error {
     Redis(#[source] RedisError),
     #[error("cannot initialize authentication")]
     Auth(#[source] BoxError),
-    #[error("cannot synchronize permissions")]
+    #[error("RBAC operation failed")]
     Rbac(#[source] RbacError),
+    #[error("GoTrue request failed")]
+    GoTrue(#[source] GoTrueError),
+    #[error("{0}")]
+    Command(String),
     #[error("http server failed")]
     Server(#[source] std::io::Error),
 }
@@ -110,6 +115,15 @@ impl AppBuilder {
         let result = match cli.command.unwrap_or(Command::Serve) {
             Command::Serve => self.serve(config).await,
             Command::Migrate => self.migrate(config).await,
+            Command::CreateAdmin { email, password } => {
+                self.create_admin(config, &email, password).await
+            }
+            Command::GrantRole { user_id, role } => {
+                self.change_role(config, user_id, &role, true).await
+            }
+            Command::RevokeRole { user_id, role } => {
+                self.change_role(config, user_id, &role, false).await
+            }
         };
 
         match result {
@@ -205,6 +219,91 @@ impl AppBuilder {
         Ok(())
     }
 
+    /// Connections needed by the admin commands. Runs migrations first (unless
+    /// `DB_MIGRATE_ON_START=false`) so the commands work on a fresh database.
+    async fn admin_services(&self, config: &KernelConfig) -> Result<AdminServices, Error> {
+        self.check_modules()?;
+        let auth_config = AuthConfig::from_env()?;
+        let rbac_config = RbacConfig::from_env()?;
+        let pool = db::connect(&config.db).await.map_err(Error::Database)?;
+        if config.db.migrate_on_start {
+            self.run_migrations(&pool).await?;
+        }
+        let redis = fw_kernel::redis::connect(&config.redis)
+            .await
+            .map_err(Error::Redis)?;
+        let gotrue = GoTrueClient::new(&auth_config).map_err(Error::GoTrue)?;
+        let rbac = Rbac::new(pool.clone(), redis, rbac_config);
+        Ok(AdminServices { pool, gotrue, rbac })
+    }
+
+    async fn create_admin(
+        self,
+        config: KernelConfig,
+        email: &str,
+        password: Option<String>,
+    ) -> Result<(), Error> {
+        let password = match password {
+            Some(p) => p,
+            None => read_password()?,
+        };
+        let services = self.admin_services(&config).await?;
+
+        let user = services
+            .gotrue
+            .create_user(email, &password)
+            .await
+            .map_err(Error::GoTrue)?;
+        if let Err(e) = services.rbac.assign_role(user.id, ADMIN_ROLE).await {
+            return Err(Error::Command(format!(
+                "user {} was created but assigning the admin role failed ({e}); \
+                 retry with: grant-role --user-id {} --role {ADMIN_ROLE}",
+                user.id, user.id
+            )));
+        }
+        services.pool.close().await;
+        println!("admin created: user_id={} email={email}", user.id);
+        Ok(())
+    }
+
+    async fn change_role(
+        self,
+        config: KernelConfig,
+        user_id: Uuid,
+        role: &str,
+        grant: bool,
+    ) -> Result<(), Error> {
+        let services = self.admin_services(&config).await?;
+        if grant {
+            // fw.user_roles has no foreign key to GoTrue, so check here.
+            let user = services
+                .gotrue
+                .get_user(user_id)
+                .await
+                .map_err(Error::GoTrue)?;
+            if user.is_none() {
+                return Err(Error::Command(format!(
+                    "user {user_id} not found in GoTrue"
+                )));
+            }
+            services
+                .rbac
+                .assign_role(user_id, role)
+                .await
+                .map_err(Error::Rbac)?;
+            println!("role '{role}' granted to {user_id}");
+        } else {
+            services
+                .rbac
+                .remove_role(user_id, role)
+                .await
+                .map_err(Error::Rbac)?;
+            println!("role '{role}' revoked from {user_id}");
+        }
+        services.pool.close().await;
+        Ok(())
+    }
+
     async fn run_migrations(&self, pool: &PgPool) -> Result<(), Error> {
         let mut set = MigrationSet::new();
         set.add(FRAMEWORK_SOURCE, &fw_rbac::MIGRATOR)?;
@@ -263,6 +362,33 @@ impl AppBuilder {
         }
         Ok(())
     }
+}
+
+struct AdminServices {
+    pool: PgPool,
+    gotrue: GoTrueClient,
+    rbac: Rbac,
+}
+
+/// Reads one line from stdin. The input is not hidden on a terminal.
+fn read_password() -> Result<String, Error> {
+    use std::io::{BufRead, IsTerminal, Write};
+
+    let stdin = std::io::stdin();
+    if stdin.is_terminal() {
+        eprint!("Password (input is visible): ");
+        let _ = std::io::stderr().flush();
+    }
+    let mut line = String::new();
+    stdin
+        .lock()
+        .read_line(&mut line)
+        .map_err(|e| Error::Command(format!("cannot read password from stdin: {e}")))?;
+    let password = line.trim_end_matches(['\n', '\r']).to_string();
+    if password.is_empty() {
+        return Err(Error::Command("password is empty".into()));
+    }
+    Ok(password)
 }
 
 fn cause_chain(err: &dyn std::error::Error) -> Option<String> {
