@@ -10,3 +10,13 @@ pub mod permission;
 pub mod perms;
 
 pub use permission::{DeclarationError, Permission};
+
+/// Migrations of the `fw.roles`, `fw.permissions`, `fw.role_permissions` and
+/// `fw.user_roles` tables.
+pub static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("./migrations");
+
+/// Role with every permission.
+pub const ADMIN_ROLE: &str = "admin";
+
+/// Role every signed-in user has without a row in `fw.user_roles`.
+pub const MEMBER_ROLE: &str = "member";
