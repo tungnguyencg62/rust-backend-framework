@@ -9,11 +9,13 @@
 //! | `PUT /v1/admin/roles/{name}/permissions` | `fw.roles:manage` |
 //! | `GET /v1/admin/users/{user_id}/roles` | `fw.roles:manage` |
 //! | `PUT, DELETE /v1/admin/users/{user_id}/roles/{name}` | `fw.roles:manage` |
+//! | `POST /v1/admin/users/{user_id}/ban` | `fw.users:ban` |
+//! | `POST /v1/admin/users/{user_id}/unban` | `fw.users:ban` |
 
 use axum::body::Bytes;
 use axum::extract::{Extension, Path};
 use axum::http::StatusCode;
-use axum::routing::{get, put};
+use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use fw_auth::{Auth, AuthError};
 use fw_kernel::AppError;
@@ -22,7 +24,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::perms::ROLES_MANAGE;
+use crate::perms::{ROLES_MANAGE, USERS_BAN};
 use crate::principal::Principal;
 use crate::service::Rbac;
 use crate::store::{PermissionInfo, Role};
@@ -42,6 +44,8 @@ pub fn router() -> Router {
             "/v1/admin/users/{user_id}/roles/{name}",
             put(assign_role).delete(remove_role),
         )
+        .route("/v1/admin/users/{user_id}/ban", post(ban_user))
+        .route("/v1/admin/users/{user_id}/unban", post(unban_user))
 }
 
 /// JSON body parsing with errors in the framework's format.
@@ -284,6 +288,114 @@ async fn remove_role(
     Ok(StatusCode::NO_CONTENT)
 }
 
+#[derive(Deserialize, Default)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct BanRequest {
+    /// Whole number followed by `h`, `m` or `s`, e.g. `24h`. Omitted or
+    /// empty body: permanent.
+    pub duration: Option<String>,
+}
+
+/// `<digits><h|m|s>`, a subset of Go's duration syntax that GoTrue accepts.
+fn is_valid_duration(value: &str) -> bool {
+    let Some(digits) = value.strip_suffix(['h', 'm', 's']) else {
+        return false;
+    };
+    (1..=9).contains(&digits.len()) && digits.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// Blocks every token of the user at once, then bans them in GoTrue.
+#[cfg_attr(feature = "openapi", utoipa::path(
+    post, path = "/v1/admin/users/{user_id}/ban", tag = "admin",
+    security(("bearer_auth" = [])),
+    params(("user_id" = Uuid, Path)),
+    request_body(content = BanRequest, description = "optional"),
+    responses(
+        (status = 204, description = "user banned"),
+        (status = 404, description = "user not found", body = fw_kernel::ErrorBody),
+        (status = 409, description = "cannot ban yourself", body = fw_kernel::ErrorBody),
+        (status = 422, description = "invalid duration", body = fw_kernel::ErrorBody),
+    )
+))]
+async fn ban_user(
+    principal: Principal,
+    Extension(auth): Extension<Auth>,
+    Path(user_id): Path<String>,
+    body: Bytes,
+) -> AppResult<StatusCode> {
+    principal.require(USERS_BAN)?;
+    let user_id = parse_user_id(&user_id)?;
+    let req: BanRequest = if body.is_empty() {
+        BanRequest::default()
+    } else {
+        parse_json(&body)?
+    };
+    let duration = match req.duration.as_deref() {
+        None => fw_auth::gotrue::PERMANENT_BAN,
+        Some(d) if is_valid_duration(d) => d,
+        Some(_) => {
+            return Err(AppError::validation(vec![fw_kernel::FieldError {
+                field: "duration".into(),
+                code: "format".into(),
+                message: "must be a whole number followed by h, m or s, e.g. 24h".into(),
+            }]));
+        }
+    };
+    if user_id == principal.user_id() {
+        return Err(AppError::conflict(
+            "rbac.cannot_ban_self",
+            "cannot ban yourself",
+        ));
+    }
+    auth.ban_user(user_id, duration).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[cfg_attr(feature = "openapi", utoipa::path(
+    post, path = "/v1/admin/users/{user_id}/unban", tag = "admin",
+    security(("bearer_auth" = [])),
+    params(("user_id" = Uuid, Path)),
+    responses(
+        (status = 204, description = "user unbanned"),
+        (status = 404, description = "user not found", body = fw_kernel::ErrorBody),
+    )
+))]
+async fn unban_user(
+    principal: Principal,
+    Extension(auth): Extension<Auth>,
+    Path(user_id): Path<String>,
+) -> AppResult<StatusCode> {
+    principal.require(USERS_BAN)?;
+    let user_id = parse_user_id(&user_id)?;
+    auth.unban_user(user_id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_valid_duration;
+
+    #[test]
+    fn duration_format() {
+        for ok in ["1h", "24h", "30m", "90s", "876000h"] {
+            assert!(is_valid_duration(ok), "{ok}");
+        }
+        for bad in [
+            "",
+            "h",
+            "1",
+            "1d",
+            "-1h",
+            "1.5h",
+            "1h30m",
+            "1234567890h",
+            " 1h",
+        ] {
+            assert!(!is_valid_duration(bad), "{bad}");
+        }
+    }
+}
+
 #[cfg(feature = "openapi")]
 #[derive(utoipa::OpenApi)]
 #[openapi(
@@ -297,7 +409,9 @@ async fn remove_role(
         set_role_permissions,
         user_roles,
         assign_role,
-        remove_role
+        remove_role,
+        ban_user,
+        unban_user
     ),
     components(schemas(
         AccessResponse,
@@ -305,7 +419,8 @@ async fn remove_role(
         Role,
         CreateRoleRequest,
         SetPermissionsRequest,
-        UserRolesResponse
+        UserRolesResponse,
+        BanRequest
     ))
 )]
 struct ApiDoc;
