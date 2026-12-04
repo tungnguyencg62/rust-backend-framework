@@ -13,6 +13,9 @@
 //! - [`server`]: HTTP server with graceful shutdown
 //! - [`shutdown`]: OS signal handling
 pub mod config;
+pub mod error;
 pub mod logging;
+pub mod request;
 
 pub use config::{AppEnv, ConfigError, Env, KernelConfig, Secret};
+pub use error::{AppError, BoxError, ErrorBody, ErrorDetail, FieldError};
