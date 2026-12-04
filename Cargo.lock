@@ -578,6 +578,7 @@ dependencies = [
  "clap",
  "dotenvy",
  "fw-kernel",
+ "serde",
  "sqlx",
  "thiserror",
  "tokio",
@@ -585,6 +586,7 @@ dependencies = [
  "tracing",
  "utoipa",
  "utoipa-swagger-ui",
+ "uuid",
 ]
 
 [[package]]

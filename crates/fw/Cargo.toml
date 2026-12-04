@@ -25,3 +25,12 @@ tokio-util.workspace = true
 tracing.workspace = true
 utoipa = { workspace = true, optional = true }
 utoipa-swagger-ui = { workspace = true, optional = true }
+
+[dev-dependencies]
+serde.workspace = true
+utoipa.workspace = true
+uuid.workspace = true
+
+[[example]]
+name = "minimal"
+required-features = ["openapi"]
