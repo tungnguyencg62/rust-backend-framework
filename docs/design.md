@@ -44,7 +44,7 @@ Trait `Module` cần nhắc tới kiểu của nhiều crate (`Permission` của
 
 ### Trait Module
 
-Mọi Business Module đăng ký với framework qua một trait. Module nhận `Ctx` (db, jobs, realtime, rbac, config...), tự tạo state riêng và trả về `Router` đã gắn state. Không có một `AppState` chung chứa mọi thứ.
+Mọi Business Module đăng ký với framework qua một trait. Module nhận `Ctx`, tự tạo state riêng và trả về `Router` đã gắn state. Không có một `AppState` chung chứa mọi thứ. Hiện `Ctx` có `db`, `redis`, `auth`, `config`, `shutdown`; các phase sau thêm jobs, realtime, rbac.
 
 Mọi method trừ `name` đều có mặc định. Phiên bản framework sau thêm method mới luôn kèm mặc định, nên module cũ vẫn biên dịch được. Bản hiện tại (Phase 1) có `name`, `routes`, `migrations`, `openapi`; các method còn lại được thêm ở phase tương ứng.
 
@@ -115,7 +115,7 @@ Postgres server
 - **Panic** trong handler được bắt và trả 500 theo format lỗi chuẩn, nguyên nhân được log.
 - **Route không tồn tại** trả 404 `not_found`, sai method trả 405 `method_not_allowed`, đều theo format JSON.
 - **DB pool**: số connection và acquire timeout lấy từ config. Hết thời gian chờ connection thì trả 503.
-- **Health**: `/health` (process còn sống), `/ready` chạy mọi `HealthCheck` đã đăng ký, mỗi check tối đa 2 giây. Phase 1 có check database; Redis thêm ở Phase 2.
+- **Health**: `/health` (process còn sống), `/ready` chạy mọi `HealthCheck` đã đăng ký, mỗi check tối đa 2 giây. Có check `database` và `redis`.
 - **Graceful shutdown**: Ctrl+C hoặc SIGTERM lần đầu thì dừng nhận request và chờ request đang chạy trong `SHUTDOWN_TIMEOUT_SECS`; lần thứ hai thì thoát ngay. Module dùng `ctx.shutdown` (CancellationToken) để dừng task nền.
 - **OpenAPI**: cargo feature `openapi` của crate `fw`, dùng `utoipa` 6 và `utoipa-swagger-ui` 10 (bản `vendored`, build không cần tải từ mạng). Ghép docs của các module, phục vụ `/openapi.json` và Swagger UI ở `/docs`. Có sẵn security scheme `bearer_auth` và schema `ErrorBody`. Bật/tắt lúc chạy bằng `DOCS_ENABLED`, mặc định bật khi development, tắt khi production.
 
@@ -152,14 +152,63 @@ app jobs retry <job_id>
 
 ## 5. Authentication và Session
 
-- GoTrue lo đăng ký, đăng nhập, cấp JWT. JWT ký **HS256** bằng shared secret `JWT_SECRET`, sống 300 giây (`GOTRUE_JWT_EXP`).
-- `GoTrueClient` dùng chung một `reqwest::Client`, URL lấy từ config.
-- Extractor `AuthUser`: đọc header `Authorization: Bearer`, verify JWT, kiểm tra revocation trong Redis.
-- **Revocation** (Redis):
-  - Logout: thu hồi `session_id`, TTL bằng thời gian sống còn lại của token.
-  - Ban: thu hồi `user_id`, TTL bằng thời gian sống tối đa của token, đồng thời ban trong GoTrue.
-  - Cả hai đều ngắt kết nối Centrifugo của user.
-  - Khi Redis lỗi hoặc quá thời gian chờ: hành vi **cấu hình được**, mặc định fail-open (cho qua), vì token chỉ sống 5 phút.
+- GoTrue lo đăng ký, đăng nhập, refresh token. Client gọi thẳng GoTrue cho các việc này, framework không làm proxy.
+- JWT ký **HS256** bằng shared secret `JWT_SECRET`, sống 300 giây (`GOTRUE_JWT_EXP`).
+- **Redis là bắt buộc** (`REDIS_URL`). Kernel giữ một `ConnectionManager` dùng chung, có trong `Ctx.redis`, và `/ready` kiểm tra Redis.
+
+### Xác minh token (`JwtVerifier`)
+
+- Chỉ chấp nhận HS256. Kiểm tra chữ ký, `aud` (mặc định `authenticated`), `exp` với độ lệch đồng hồ `JWT_LEEWAY_SECS` (mặc định 30 giây). Bắt buộc có `sub`, `session_id`, `exp`, `iat`.
+- **Từ chối token có `exp - iat` lớn hơn `JWT_MAX_LIFETIME_SECS`** (mặc định 300). Mục denylist chỉ sống ngần đó thời gian, nên một token sống lâu hơn (ví dụ GoTrue bị cấu hình sai `GOTRUE_JWT_EXP`) có thể sống lâu hơn cả mục thu hồi của nó. Lỗi này được log rõ trong trường `causes`.
+- `JWT_SECRET` phải dài ít nhất 32 ký tự.
+
+### Extractor `AuthUser`
+
+- `user: AuthUser` bắt buộc đăng nhập. `user: Option<AuthUser>` cho phép khách; nhưng nếu có header mà token sai thì vẫn trả 401, không âm thầm coi là khách.
+- Header dạng `Bearer <token>`, scheme không phân biệt hoa thường.
+- Extractor dùng được với **mọi kiểu state** của module: `fw` gắn `Extension(Auth)` cho toàn bộ router, extractor lấy `Auth` từ request extensions. Module không phải thêm gì vào state của mình.
+- Kết quả được cache trong request extensions, nhiều extractor trong một request chỉ verify một lần.
+
+### Logout, ban, unban (`Auth`)
+
+| Hành động | Thứ tự | Ghi chú |
+|---|---|---|
+| `logout(user)` | Redis thu hồi `session_id`, rồi GoTrue `POST /logout?scope=local` | Chỉ session hiện tại. GoTrue lỗi thì trả 503 để client thử lại, vì refresh token khi đó vẫn còn dùng được |
+| `ban_user(id, duration)` | Redis thu hồi `user_id`, rồi GoTrue `PUT /admin/users/{id}` với `ban_duration` | User bị chặn ngay, không đăng nhập hay refresh được. GoTrue trả 404 thì trả 404 `not_found` |
+| `unban_user(id)` | GoTrue `ban_duration: none`, rồi xóa mục Redis | Token cũ còn hạn dùng lại được |
+
+- Ghi Redis **trước** để chặn ngay lập tức, kể cả khi GoTrue chậm.
+- **TTL của mục thu hồi** = `JWT_MAX_LIFETIME_SECS + JWT_LEEWAY_SECS + GOTRUE_TIMEOUT_SECS` (mặc định 335 giây), dùng chung cho logout và ban. Lý do: trong lúc chờ GoTrue trả lời, client vẫn có thể refresh và nhận token mới mang cùng `session_id`/`user_id`; token đó sống thêm tối đa `max_lifetime + leeway` tính từ lúc đó. Bản cũ dùng thời gian còn lại của token cho logout và bỏ qua leeway, nên có khe hở.
+- Key Redis: `fw:revoked:sid:<session_id>`, `fw:revoked:uid:<user_id>`.
+- Admin gọi GoTrue bằng token `service_role` tự ký, sống 60 giây.
+- Route có sẵn: `GET /v1/auth/me`, `POST /v1/auth/logout`. **Ban/unban chưa có route** ở Phase 2, vì cần kiểm tra quyền `fw.users:ban` của Phase 3; hiện gọi qua `ctx.auth.ban_user(...)`.
+- Ngắt kết nối Centrifugo khi logout/ban sẽ được thêm ở Phase 6, khi có crate realtime.
+
+### Khi Redis lỗi
+
+- Kiểm tra thu hồi có timeout `AUTH_REVOCATION_TIMEOUT_MS` (mặc định 100 ms).
+- `AUTH_REVOCATION_FAIL_MODE=open` (mặc định): cho request đi qua, log `warn`. Token bị thu hồi dùng được tối đa đến khi hết hạn.
+- `AUTH_REVOCATION_FAIL_MODE=closed`: trả 503 `service_unavailable`.
+- Logout và ban khi Redis lỗi luôn trả 503, không bao giờ báo thành công giả.
+
+### Biến môi trường của auth
+
+| Biến | Mặc định |
+|---|---|
+| `REDIS_URL` | bắt buộc (biến của kernel) |
+| `REDIS_TIMEOUT_MS` | `2000` (biến của kernel) |
+| `JWT_SECRET` | bắt buộc, ít nhất 32 ký tự, giống giá trị của GoTrue |
+| `JWT_AUDIENCE` | `authenticated` |
+| `JWT_MAX_LIFETIME_SECS` | `300`, phải bằng `GOTRUE_JWT_EXP` |
+| `JWT_LEEWAY_SECS` | `30` |
+| `GOTRUE_URL` | bắt buộc, ví dụ `http://auth:9999` trong Docker, `http://127.0.0.1:9999` khi chạy ngoài |
+| `GOTRUE_TIMEOUT_SECS` | `5` |
+| `AUTH_REVOCATION_FAIL_MODE` | `open` (`open` hoặc `closed`) |
+| `AUTH_REVOCATION_TIMEOUT_MS` | `100` |
+
+### Ghi chú cho cấu hình GoTrue (Phase 7)
+
+- GoTrue v2.197 trong compose hiện tại phát token có `role: ""`. Cần đặt `GOTRUE_JWT_DEFAULT_GROUP_NAME=authenticated` để có `role: authenticated` như Supabase. Framework không dựa vào claim này để phân quyền.
 
 ## 6. Authorization (RBAC)
 
