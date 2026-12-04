@@ -9,6 +9,8 @@ use fw_kernel::health::{self, HealthCheck, PostgresCheck};
 use fw_kernel::migrate::{MigrationError, MigrationSet};
 use fw_kernel::redis::{RedisCheck, RedisError};
 use fw_kernel::{BoxError, ConfigError, KernelConfig, db, logging, request, server, shutdown};
+use fw_rbac::permission::{self, DeclarationError, FRAMEWORK_SOURCE};
+use fw_rbac::{Permission, Rbac, RbacConfig, RbacError};
 use sqlx::PgPool;
 use tokio_util::sync::CancellationToken;
 
@@ -22,6 +24,10 @@ pub enum Error {
     Config(#[from] ConfigError),
     #[error("module name '{0}' is registered more than once")]
     DuplicateModule(&'static str),
+    #[error("module name '{0}' is reserved for the framework")]
+    ReservedModuleName(&'static str),
+    #[error(transparent)]
+    Permissions(#[from] DeclarationError),
     #[error("cannot connect to the database")]
     Database(#[source] sqlx::Error),
     #[error("database migration failed")]
@@ -30,6 +36,8 @@ pub enum Error {
     Redis(#[source] RedisError),
     #[error("cannot initialize authentication")]
     Auth(#[source] BoxError),
+    #[error("cannot synchronize permissions")]
+    Rbac(#[source] RbacError),
     #[error("http server failed")]
     Server(#[source] std::io::Error),
 }
@@ -118,6 +126,7 @@ impl AppBuilder {
         self.check_modules()?;
         // Read every config before connecting anywhere, so all mistakes show up at once.
         let auth_config = AuthConfig::from_env()?;
+        let rbac_config = RbacConfig::from_env()?;
         #[cfg(feature = "openapi")]
         let docs_enabled =
             fw_kernel::Env::parse(|env| env.or("DOCS_ENABLED", !config.env.is_production()))?;
@@ -142,6 +151,8 @@ impl AppBuilder {
             .map_err(Error::Redis)?;
         let revocation = Arc::new(RedisRevocationStore::new(redis.clone()));
         let auth = Auth::new(auth_config, revocation).map_err(Error::Auth)?;
+        let rbac = Rbac::new(pool.clone(), redis.clone(), rbac_config);
+        self.sync_permissions(&rbac).await?;
 
         let shutdown_token = CancellationToken::new();
         shutdown::spawn_signal_handler(shutdown_token.clone());
@@ -151,6 +162,7 @@ impl AppBuilder {
             db: pool.clone(),
             redis: redis.clone(),
             auth: auth.clone(),
+            rbac: rbac.clone(),
             config: config.clone(),
             shutdown: shutdown_token.clone(),
         };
@@ -159,7 +171,9 @@ impl AppBuilder {
             Arc::new(PostgresCheck(pool.clone())),
             Arc::new(RedisCheck(redis)),
         ];
-        let mut router = health::router(checks).merge(fw_auth::routes::router());
+        let mut router = health::router(checks)
+            .merge(fw_auth::routes::router())
+            .merge(fw_rbac::routes::router());
         for module in &self.modules {
             router = router.merge(module.routes(&ctx));
         }
@@ -171,8 +185,8 @@ impl AppBuilder {
             tracing::info!("API docs at /docs, document at /openapi.json");
         }
 
-        // Every route can extract AuthUser, whatever its state type.
-        let router = request::wrap(router.layer(Extension(auth)));
+        // Every route can extract AuthUser and Principal, whatever its state type.
+        let router = request::wrap(router.layer(Extension(auth)).layer(Extension(rbac)));
         let addr = SocketAddr::new(config.host, config.port);
         server::serve(router, addr, shutdown_token, config.shutdown_timeout)
             .await
@@ -193,6 +207,7 @@ impl AppBuilder {
 
     async fn run_migrations(&self, pool: &PgPool) -> Result<(), Error> {
         let mut set = MigrationSet::new();
+        set.add(FRAMEWORK_SOURCE, &fw_rbac::MIGRATOR)?;
         for module in &self.modules {
             if let Some(migrator) = module.migrations() {
                 set.add(module.name(), migrator)?;
@@ -207,9 +222,44 @@ impl AppBuilder {
     fn check_modules(&self) -> Result<(), Error> {
         let mut seen = HashSet::new();
         for module in &self.modules {
+            if module.name() == FRAMEWORK_SOURCE {
+                return Err(Error::ReservedModuleName(module.name()));
+            }
             if !seen.insert(module.name()) {
                 return Err(Error::DuplicateModule(module.name()));
             }
+        }
+        permission::check_declarations(&self.permission_declarations())?;
+        Ok(())
+    }
+
+    /// Framework permissions first, then every module's, as (source, permission).
+    fn permission_declarations(&self) -> Vec<(&'static str, Permission)> {
+        let framework = fw_rbac::perms::ALL.iter().map(|p| (FRAMEWORK_SOURCE, *p));
+        let modules = self
+            .modules
+            .iter()
+            .flat_map(|m| m.permissions().iter().map(move |p| (m.name(), *p)));
+        framework.chain(modules).collect()
+    }
+
+    async fn sync_permissions(&self, rbac: &Rbac) -> Result<(), Error> {
+        let declarations = self.permission_declarations();
+        let report = rbac
+            .sync_permissions(&declarations)
+            .await
+            .map_err(Error::Rbac)?;
+        tracing::info!(
+            declared = declarations.len(),
+            new = ?report.inserted,
+            "permissions synchronized"
+        );
+        if !report.stale.is_empty() {
+            tracing::warn!(
+                stale = ?report.stale,
+                "permissions in the database are no longer declared by any module; \
+                 delete them from fw.permissions once no running version uses them"
+            );
         }
         Ok(())
     }

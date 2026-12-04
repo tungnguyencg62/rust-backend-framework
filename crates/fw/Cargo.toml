@@ -13,6 +13,7 @@ workspace = true
 openapi = [
     "fw-kernel/openapi",
     "fw-auth/openapi",
+    "fw-rbac/openapi",
     "dep:utoipa",
     "dep:utoipa-swagger-ui",
 ]
@@ -20,6 +21,7 @@ openapi = [
 [dependencies]
 fw-auth.workspace = true
 fw-kernel.workspace = true
+fw-rbac.workspace = true
 
 axum.workspace = true
 clap.workspace = true

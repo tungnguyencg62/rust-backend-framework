@@ -3,6 +3,7 @@ use std::sync::Arc;
 use axum::Router;
 use fw_auth::Auth;
 use fw_kernel::KernelConfig;
+use fw_rbac::{Permission, Rbac};
 use redis::aio::ConnectionManager;
 use sqlx::PgPool;
 use sqlx::migrate::Migrator;
@@ -17,6 +18,9 @@ pub struct Ctx {
     /// Logout, ban and unban. Handlers get the current user with the
     /// [`AuthUser`](fw_auth::AuthUser) extractor instead.
     pub auth: Auth,
+    /// Role and permission management. Handlers check permissions with the
+    /// [`Principal`](fw_rbac::Principal) extractor instead.
+    pub rbac: Rbac,
     pub config: Arc<KernelConfig>,
     /// Cancelled when the application starts shutting down. Long-running
     /// tasks started by a module should stop when it fires.
@@ -43,6 +47,12 @@ pub trait Module: Send + Sync + 'static {
     /// `static MIGRATOR: Migrator = sqlx::migrate!("./migrations");`.
     fn migrations(&self) -> Option<&'static Migrator> {
         None
+    }
+
+    /// Permissions the module checks, usually constants in a `perms` module.
+    /// Written to `fw.permissions` at startup.
+    fn permissions(&self) -> &'static [Permission] {
+        &[]
     }
 
     /// OpenAPI description of the module's routes, merged into `/openapi.json`.

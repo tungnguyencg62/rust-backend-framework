@@ -33,6 +33,7 @@ pub fn build(name: &str, version: &str, modules: &[Box<dyn Module>]) -> OpenApi 
         .components(Some(components))
         .build();
     doc.merge(fw_auth::routes::openapi());
+    doc.merge(fw_rbac::routes::openapi());
 
     for module in modules {
         if let Some(module_doc) = module.openapi() {

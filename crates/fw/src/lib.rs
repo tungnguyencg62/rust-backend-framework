@@ -39,10 +39,12 @@ pub use module::{Ctx, Module};
 /// Framework crates, re-exported.
 pub use fw_auth as auth;
 pub use fw_kernel as kernel;
+pub use fw_rbac as rbac;
 
 pub use fw_auth::AuthUser;
 pub use fw_kernel::error::AppResult;
 pub use fw_kernel::{AppError, FieldError};
+pub use fw_rbac::{Permission, Principal};
 
 /// Re-exported so that modules use the same versions as the framework.
 pub use axum;
@@ -53,6 +55,8 @@ pub use utoipa;
 
 /// Items most modules need.
 pub mod prelude {
-    pub use crate::{App, AppError, AppResult, AuthUser, Ctx, FieldError, Module};
+    pub use crate::{
+        App, AppError, AppResult, AuthUser, Ctx, FieldError, Module, Permission, Principal,
+    };
     pub use sqlx::migrate::Migrator;
 }
