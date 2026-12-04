@@ -13,6 +13,7 @@ pub mod error;
 pub mod extractor;
 pub mod gotrue;
 pub mod revocation;
+pub mod routes;
 mod service;
 mod user;
 
