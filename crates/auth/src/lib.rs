@@ -7,6 +7,8 @@
 //!
 //! See `docs/design.md`, section 5.
 
+pub mod claims;
 pub mod config;
 
+pub use claims::{Claims, JwtVerifier, TokenError};
 pub use config::{AuthConfig, FailMode};
