@@ -16,6 +16,7 @@ pub mod config;
 pub mod db;
 pub mod error;
 pub mod logging;
+pub mod migrate;
 pub mod request;
 
 pub use config::{AppEnv, ConfigError, Env, KernelConfig, Secret};
