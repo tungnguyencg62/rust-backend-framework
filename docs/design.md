@@ -20,10 +20,11 @@ Framework là các library crate trong một Cargo workspace. Template app là m
 
 ```
 crates/
-  kernel/    # config, error, logging, db, migration, AppBuilder, trait Module, shutdown, CLI
+  fw/        # crate facade: App builder, trait Module, Ctx, CLI, OpenAPI; re-export các crate fw-*
+  kernel/    # config, AppError, logging, request-id, db, migration, health, server, shutdown
   auth/      # GoTrueClient, verify JWT, AuthUser, session, revocation
   rbac/      # roles, permissions, Principal
-  http/      # middleware request-id, CORS, rate limit, ValidatedJson, pagination
+  http/      # extractor trả lỗi JSON, ValidatedJson, pagination, CORS, rate limit
   jobs/      # job queue trên Postgres, retry, cron, worker
   realtime/  # Centrifugo client, publish qua outbox, cấp token
   storage/   # trait Storage (giữ chỗ)
@@ -33,15 +34,27 @@ docker/      # docker-compose, init script, cấu hình Centrifugo
 examples/    # code order-api hiện tại, chỉ để tham khảo
 ```
 
+### Crate facade `fw`
+
+Trait `Module` cần nhắc tới kiểu của nhiều crate (`Permission` của rbac, `JobHandler` của jobs...). Các crate đó lại phụ thuộc `fw-kernel`, nên `Module` và `App` không thể nằm trong kernel mà không tạo phụ thuộc vòng. Vì vậy:
+
+- `fw-kernel` chỉ chứa các khối nền, không biết gì về module, auth hay jobs.
+- Crate `fw` phụ thuộc mọi crate `fw-*`, chứa `App`, `Module`, `Ctx`, CLI và re-export các crate kia.
+- App và Business Module chỉ cần phụ thuộc một crate `fw` (bật feature `openapi` nếu cần), import qua `use fw::prelude::*`.
+
 ### Trait Module
 
 Mọi Business Module đăng ký với framework qua một trait. Module nhận `Ctx` (db, jobs, realtime, rbac, config...), tự tạo state riêng và trả về `Router` đã gắn state. Không có một `AppState` chung chứa mọi thứ.
 
+Mọi method trừ `name` đều có mặc định. Phiên bản framework sau thêm method mới luôn kèm mặc định, nên module cũ vẫn biên dịch được. Bản hiện tại (Phase 1) có `name`, `routes`, `migrations`, `openapi`; các method còn lại được thêm ở phase tương ứng.
+
 ```rust
-trait Module {
+trait Module: Send + Sync + 'static {
     fn name(&self) -> &'static str;
-    fn routes(&self, ctx: &Ctx) -> Router;
-    fn migrations(&self) -> Option<Migrator> { None }
+    fn routes(&self, ctx: &Ctx) -> Router { Router::new() }
+    fn migrations(&self) -> Option<&'static Migrator> { None }
+    #[cfg(feature = "openapi")]
+    fn openapi(&self) -> Option<utoipa::openapi::OpenApi> { None }
     fn permissions(&self) -> &'static [Permission] { &[] }
     fn jobs(&self) -> Vec<JobHandler> { vec![] }
     fn schedules(&self) -> Vec<Schedule> { vec![] }
@@ -52,12 +65,19 @@ trait Module {
 `main.rs` của app:
 
 ```rust
-App::builder()
-    .module(PostsModule)
-    .module(CommentsModule)
-    .run()
-    .await
+#[tokio::main]
+async fn main() -> std::process::ExitCode {
+    App::builder()
+        .name(env!("CARGO_PKG_NAME"))
+        .version(env!("CARGO_PKG_VERSION"))
+        .module(PostsModule)
+        .module(CommentsModule)
+        .run()
+        .await
+}
 ```
+
+Ví dụ chạy được: `crates/fw/examples/minimal/`.
 
 ## 3. Cơ sở dữ liệu
 
@@ -79,21 +99,45 @@ Postgres server
 ### Migration
 
 - Framework chứa migration của schema `fw`. Mỗi module chứa migration của mình.
-- `AppBuilder` gom tất cả thành **một chuỗi migration duy nhất**, sắp theo version, chạy lúc khởi động. Lý do: sqlx ghi lịch sử vào một bảng `_sqlx_migrations`. Nếu chạy hai migrator riêng vào cùng bảng thì sqlx báo lỗi khi gặp migration do bên kia đã chạy. **[CẦN XÁC MINH]** API gộp migration của sqlx 0.9.
+- `AppBuilder` gom tất cả thành **một chuỗi migration duy nhất** (`MigrationSet` trong kernel), sắp theo version, chạy lúc khởi động. Lý do: sqlx ghi lịch sử vào một bảng. Nếu chạy hai migrator riêng vào cùng bảng thì sqlx báo lỗi khi gặp migration do bên kia đã chạy.
+- Đã xác minh với sqlx 0.9.1: `Migrator::with_migrations` nhận danh sách migration và tự sắp xếp; `create_schema` và `dangerous_set_table_name` cho phép đặt bảng lịch sử ở `fw._sqlx_migrations`.
+- Bảng lịch sử: `fw._sqlx_migrations`, schema `fw` được tạo tự động.
+- Hai nguồn trùng version thì app dừng lúc khởi động, báo tên cả hai module. Version dạng timestamp do `sqlx migrate add` sinh ra nên thực tế hiếm trùng.
+- Nhiều instance khởi động cùng lúc không chạy migration hai lần: sqlx dùng Postgres advisory lock.
+- `DB_MIGRATE_ON_START=false` để tắt migration lúc khởi động, khi đó chạy riêng bằng `app migrate`.
 
 ## 4. Kernel
 
-- **Config**: đọc từ biến môi trường và `.env`. Mỗi crate có struct config riêng, validate một lần lúc khởi động, thiếu biến thì dừng ngay. Secret bị ẩn khi in `Debug` (giữ cách làm hiện tại).
+- **Config**: đọc từ biến môi trường và `.env`. Mỗi crate có struct config riêng, dựng bằng `Env::parse`, báo **mọi** biến thiếu hoặc sai trong một lần, không in giá trị (có thể là secret). Biến rỗng coi như chưa đặt. Kiểu `Secret` ẩn giá trị khi in `Debug`.
 - **Error**: xem mục 7.
-- **Logging**: `tracing`. Log dạng dễ đọc khi dev, JSON khi production. Middleware `request-id` gắn id vào mọi dòng log của một request và trả về trong header response.
-- **DB pool**: số connection lấy từ config, không cố định.
-- **Health**: `/health` (process còn sống), `/ready` (DB và Redis sẵn sàng).
-- **Graceful shutdown**: Ctrl+C và SIGTERM. Dừng nhận request, chờ request và job đang chạy xong trong thời gian cấu hình được.
-- **OpenAPI**: cargo feature tùy chọn `openapi`, dùng `utoipa`. Kernel ghép docs của các module và phục vụ Swagger UI ở `/docs`. Module nào muốn thì annotate handler. Template bật sẵn feature này.
+- **Logging**: `tracing`. Log dạng dễ đọc khi dev, JSON khi production. Filter mặc định `info,sqlx::postgres::notice=warn`, đổi bằng `RUST_LOG`.
+- **Request context** (trong kernel, vì `AppError` cần request id): lấy `x-request-id` của client nếu hợp lệ (chữ, số, `-_.:`, tối đa 128 ký tự), không thì sinh UUID v7. Id được trả trong header, gắn vào mọi dòng log qua span, và có trong body lỗi. Mỗi request ghi một dòng access log (method, path, status, latency); `/health` và `/ready` ghi ở mức `debug`. Query string không được log vì có thể chứa token.
+- **Panic** trong handler được bắt và trả 500 theo format lỗi chuẩn, nguyên nhân được log.
+- **Route không tồn tại** trả 404 `not_found`, sai method trả 405 `method_not_allowed`, đều theo format JSON.
+- **DB pool**: số connection và acquire timeout lấy từ config. Hết thời gian chờ connection thì trả 503.
+- **Health**: `/health` (process còn sống), `/ready` chạy mọi `HealthCheck` đã đăng ký, mỗi check tối đa 2 giây. Phase 1 có check database; Redis thêm ở Phase 2.
+- **Graceful shutdown**: Ctrl+C hoặc SIGTERM lần đầu thì dừng nhận request và chờ request đang chạy trong `SHUTDOWN_TIMEOUT_SECS`; lần thứ hai thì thoát ngay. Module dùng `ctx.shutdown` (CancellationToken) để dừng task nền.
+- **OpenAPI**: cargo feature `openapi` của crate `fw`, dùng `utoipa` 6 và `utoipa-swagger-ui` 10 (bản `vendored`, build không cần tải từ mạng). Ghép docs của các module, phục vụ `/openapi.json` và Swagger UI ở `/docs`. Có sẵn security scheme `bearer_auth` và schema `ErrorBody`. Bật/tắt lúc chạy bằng `DOCS_ENABLED`, mặc định bật khi development, tắt khi production.
+
+### Biến môi trường của kernel
+
+| Biến | Mặc định |
+|---|---|
+| `APP_ENV` | `development` (`development` hoặc `production`) |
+| `HOST` | `0.0.0.0` |
+| `PORT` | `3000` |
+| `LOG_FORMAT` | `pretty` khi development, `json` khi production |
+| `RUST_LOG` | `info,sqlx::postgres::notice=warn` |
+| `SHUTDOWN_TIMEOUT_SECS` | `30` |
+| `DATABASE_URL` | bắt buộc |
+| `DB_MAX_CONNECTIONS` | `10` |
+| `DB_ACQUIRE_TIMEOUT_SECS` | `5` |
+| `DB_MIGRATE_ON_START` | `true` |
+| `DOCS_ENABLED` | `true` khi development, `false` khi production (chỉ có khi bật feature `openapi`) |
 
 ### CLI
 
-Một binary duy nhất. Không có subcommand thì là `serve`.
+Một binary duy nhất. Không có subcommand thì là `serve`. Phase 1 có `serve` và `migrate`; các lệnh còn lại được thêm ở phase tương ứng.
 
 ```
 app serve                 # API + worker (mặc định)
@@ -207,7 +251,8 @@ Kiểu marker type `RequireRole<Merchant>` của dự án cũ được thay bằ
 | 401 | `token_expired` | Token hết hạn, frontend nên refresh |
 | 401 | `session_revoked` | Đã logout hoặc bị ban |
 | 403 | `forbidden` | Không đủ permission |
-| 404 | `not_found` | Không tìm thấy |
+| 404 | `not_found` | Không tìm thấy (cả route không tồn tại) |
+| 405 | `method_not_allowed` | Route có nhưng sai method |
 | 409 | `conflict` | Xung đột dữ liệu |
 | 422 | `validation_failed` | Validate thất bại |
 | 429 | `rate_limited` | Vượt rate limit |
