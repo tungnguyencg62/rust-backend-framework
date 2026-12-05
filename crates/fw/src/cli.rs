@@ -9,8 +9,15 @@ pub struct Cli {
 
 #[derive(Subcommand)]
 pub enum Command {
-    /// Start the HTTP server (default when no command is given)
-    Serve,
+    /// Start the HTTP server, the job worker and the scheduler (default when
+    /// no command is given)
+    Serve {
+        /// HTTP server only, without the job worker and scheduler
+        #[arg(long)]
+        no_jobs: bool,
+    },
+    /// Run the job worker and the scheduler, without HTTP
+    Worker,
     /// Apply pending database migrations and exit
     Migrate,
     /// Create a GoTrue user with a confirmed email and give it the admin role

@@ -3,6 +3,7 @@ use std::sync::Arc;
 use axum::Router;
 use fw_auth::Auth;
 use fw_http::RateLimiter;
+use fw_jobs::{JobHandler, Jobs, Schedule};
 use fw_kernel::KernelConfig;
 use fw_kernel::redis::RedisGuard;
 use fw_rbac::{Permission, Rbac};
@@ -29,6 +30,9 @@ pub struct Ctx {
     /// Redis rate limiter for limits keyed by anything, e.g. the user id.
     /// Per-IP limits on routes use [`RateLimit`](fw_http::RateLimit).
     pub rate_limiter: RateLimiter,
+    /// Enqueues jobs without a transaction. Inside a transaction use
+    /// `fw::jobs::enqueue(&mut *tx, &job)`.
+    pub jobs: Jobs,
     pub config: Arc<KernelConfig>,
     /// Cancelled when the application starts shutting down. Long-running
     /// tasks started by a module should stop when it fires.
@@ -61,6 +65,21 @@ pub trait Module: Send + Sync + 'static {
     /// Written to `fw.permissions` at startup.
     fn permissions(&self) -> &'static [Permission] {
         &[]
+    }
+
+    /// Job types the module runs in the background, with their state.
+    ///
+    /// `ctx` here uses the worker's own pool (`JOBS_DB_MAX_CONNECTIONS`).
+    /// Called only in processes that run jobs (`serve`, `worker`).
+    fn jobs(&self, ctx: &Ctx) -> Vec<JobHandler> {
+        let _ = ctx;
+        Vec::new()
+    }
+
+    /// Recurring jobs. Their job types must be returned by
+    /// [`jobs`](Module::jobs) of some module.
+    fn schedules(&self) -> Vec<Schedule> {
+        Vec::new()
     }
 
     /// OpenAPI description of the module's routes, merged into `/openapi.json`.

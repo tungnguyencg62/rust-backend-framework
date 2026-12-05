@@ -6,13 +6,20 @@ use std::sync::Arc;
 use axum::Extension;
 use fw_auth::{Auth, AuthConfig, GoTrueClient, GoTrueError, RedisRevocationStore};
 use fw_http::{CorsOrigins, HttpConfig, RateLimiter};
+use fw_jobs::{
+    Jobs, JobsConfig, Registry, RegistryError, ScheduleError, Scheduler, Schedules, Worker,
+};
 use fw_kernel::health::{self, HealthCheck, PostgresCheck};
 use fw_kernel::migrate::{MigrationError, MigrationSet};
 use fw_kernel::redis::{RedisCheck, RedisError, RedisGuard};
-use fw_kernel::{BoxError, ConfigError, KernelConfig, db, logging, request, server, shutdown};
+use fw_kernel::{
+    BoxError, ConfigError, DbConfig, KernelConfig, db, logging, request, server, shutdown,
+};
 use fw_rbac::permission::{self, DeclarationError, FRAMEWORK_SOURCE};
 use fw_rbac::{ADMIN_ROLE, Permission, Rbac, RbacConfig, RbacError};
+use redis::aio::ConnectionManager;
 use sqlx::PgPool;
+use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
@@ -40,6 +47,10 @@ pub enum Error {
     Auth(#[source] BoxError),
     #[error("RBAC operation failed")]
     Rbac(#[source] RbacError),
+    #[error(transparent)]
+    Jobs(#[from] RegistryError),
+    #[error(transparent)]
+    Schedules(#[from] ScheduleError),
     #[error("GoTrue request failed")]
     GoTrue(#[source] GoTrueError),
     #[error("{0}")]
@@ -113,8 +124,10 @@ impl AppBuilder {
             return ExitCode::FAILURE;
         }
 
-        let result = match cli.command.unwrap_or(Command::Serve) {
-            Command::Serve => self.serve(config).await,
+        let command = cli.command.unwrap_or(Command::Serve { no_jobs: false });
+        let result = match command {
+            Command::Serve { no_jobs } => self.serve(config, !no_jobs).await,
+            Command::Worker => self.worker(config).await,
             Command::Migrate => self.migrate(config).await,
             Command::CreateAdmin { email, password } => {
                 self.create_admin(config, &email, password).await
@@ -137,20 +150,109 @@ impl AppBuilder {
         }
     }
 
-    async fn serve(self, config: KernelConfig) -> Result<(), Error> {
+    /// HTTP server, plus the job worker and scheduler when `with_jobs`.
+    async fn serve(self, config: KernelConfig, with_jobs: bool) -> Result<(), Error> {
         self.check_modules()?;
         // Read every config before connecting anywhere, so all mistakes show up at once.
         let auth_config = AuthConfig::from_env()?;
         let rbac_config = RbacConfig::from_env()?;
         let http_config = HttpConfig::from_env()?;
+        let jobs_config = if with_jobs {
+            Some(JobsConfig::from_env()?)
+        } else {
+            None
+        };
         #[cfg(feature = "openapi")]
         let docs_enabled =
             fw_kernel::Env::parse(|env| env.or("DOCS_ENABLED", !config.env.is_production()))?;
 
+        let mode = if with_jobs { "api+jobs" } else { "api" };
+        let services = self.start(config, mode, auth_config, rbac_config).await?;
+        self.sync_permissions(&services.ctx.rbac).await?;
+        log_http_config(&http_config);
+
+        let background = match jobs_config {
+            Some(jobs_config) => Some(self.start_background(&services, jobs_config).await?),
+            None => {
+                tracing::info!("--no-jobs: job worker and scheduler not started");
+                None
+            }
+        };
+
+        let ctx = &services.ctx;
+        let checks: Vec<Arc<dyn HealthCheck>> = vec![
+            Arc::new(PostgresCheck(ctx.db.clone())),
+            Arc::new(RedisCheck(services.redis.clone())),
+        ];
+        let mut router = health::router(checks)
+            .merge(fw_auth::routes::router())
+            .merge(fw_rbac::routes::router());
+        for module in &self.modules {
+            router = router.merge(module.routes(ctx));
+        }
+
+        #[cfg(feature = "openapi")]
+        if docs_enabled {
+            let doc = crate::docs::build(self.name, self.version, &self.modules);
+            router = router.merge(crate::docs::router(doc));
+            tracing::info!("API docs at /docs, document at /openapi.json");
+        }
+
+        // Layers wrap the 404/405 fallbacks too, so those answers get CORS headers.
+        let router = request::fallbacks(router);
+        // Every route can extract AuthUser and Principal, whatever its state type.
+        let router = router
+            .layer(Extension(ctx.auth.clone()))
+            .layer(Extension(ctx.rbac.clone()));
+        let router = fw_http::layers::apply(router, &http_config, Some(&ctx.rate_limiter));
+        let router = request::context(router);
+        let addr = SocketAddr::new(ctx.config.host, ctx.config.port);
+        let served = server::serve(
+            router,
+            addr,
+            ctx.shutdown.clone(),
+            ctx.config.shutdown_timeout,
+        )
+        .await;
+        // The server stops on a signal or on an error; stop the jobs either way.
+        ctx.shutdown.cancel();
+        if let Some(background) = background {
+            background.stop().await;
+        }
+        services.ctx.db.close().await;
+        served.map_err(Error::Server)?;
+        tracing::info!("shutdown complete");
+        Ok(())
+    }
+
+    /// Job worker and scheduler, without HTTP.
+    async fn worker(self, config: KernelConfig) -> Result<(), Error> {
+        self.check_modules()?;
+        let auth_config = AuthConfig::from_env()?;
+        let rbac_config = RbacConfig::from_env()?;
+        let jobs_config = JobsConfig::from_env()?;
+        let services = self.start(config, "jobs", auth_config, rbac_config).await?;
+        let background = self.start_background(&services, jobs_config).await?;
+        services.ctx.shutdown.cancelled().await;
+        background.stop().await;
+        services.ctx.db.close().await;
+        tracing::info!("shutdown complete");
+        Ok(())
+    }
+
+    /// Connections and services shared by `serve` and `worker`.
+    async fn start(
+        &self,
+        config: KernelConfig,
+        mode: &'static str,
+        auth_config: AuthConfig,
+        rbac_config: RbacConfig,
+    ) -> Result<Services, Error> {
         tracing::info!(
             app = self.name,
             version = self.version,
             env = ?config.env,
+            mode,
             modules = ?self.modules.iter().map(|m| m.name()).collect::<Vec<_>>(),
             "starting"
         );
@@ -170,57 +272,74 @@ impl AppBuilder {
         let revocation = Arc::new(RedisRevocationStore::new(redis_guard.clone()));
         let auth = Auth::new(auth_config, revocation).map_err(Error::Auth)?;
         let rbac = Rbac::new(pool.clone(), redis_guard.clone(), rbac_config);
-        self.sync_permissions(&rbac).await?;
         let rate_limiter = RateLimiter::new(redis_guard.clone());
-        log_http_config(&http_config);
 
         let shutdown_token = CancellationToken::new();
         shutdown::spawn_signal_handler(shutdown_token.clone());
 
-        let config = Arc::new(config);
         let ctx = Ctx {
             db: pool.clone(),
             redis: redis.clone(),
-            redis_guard: redis_guard.clone(),
-            auth: auth.clone(),
-            rbac: rbac.clone(),
-            rate_limiter: rate_limiter.clone(),
-            config: config.clone(),
-            shutdown: shutdown_token.clone(),
+            redis_guard,
+            auth,
+            rbac,
+            rate_limiter,
+            jobs: Jobs::new(pool),
+            config: Arc::new(config),
+            shutdown: shutdown_token,
         };
+        Ok(Services { ctx, redis })
+    }
 
-        let checks: Vec<Arc<dyn HealthCheck>> = vec![
-            Arc::new(PostgresCheck(pool.clone())),
-            Arc::new(RedisCheck(redis)),
-        ];
-        let mut router = health::router(checks)
-            .merge(fw_auth::routes::router())
-            .merge(fw_rbac::routes::router());
-        for module in &self.modules {
-            router = router.merge(module.routes(&ctx));
-        }
+    /// Starts the worker and the scheduler on their own pool.
+    async fn start_background(
+        &self,
+        services: &Services,
+        jobs_config: JobsConfig,
+    ) -> Result<Background, Error> {
+        let ctx = &services.ctx;
+        let pool = db::connect(&DbConfig {
+            max_connections: jobs_config.db_max_connections,
+            ..ctx.config.db.clone()
+        })
+        .await
+        .map_err(Error::Database)?;
 
-        #[cfg(feature = "openapi")]
-        if docs_enabled {
-            let doc = crate::docs::build(self.name, self.version, &self.modules);
-            router = router.merge(crate::docs::router(doc));
-            tracing::info!("API docs at /docs, document at /openapi.json");
-        }
+        // Job states built from this context use the jobs pool, so heavy jobs
+        // never take connections from HTTP requests.
+        let jobs_ctx = Ctx {
+            db: pool.clone(),
+            jobs: Jobs::new(pool.clone()),
+            ..ctx.clone()
+        };
+        let handlers = fw_jobs::builtin::handlers(&jobs_config)
+            .into_iter()
+            .map(|h| (FRAMEWORK_SOURCE, h))
+            .chain(
+                self.modules
+                    .iter()
+                    .flat_map(|m| m.jobs(&jobs_ctx).into_iter().map(move |h| (m.name(), h))),
+            );
+        let registry = Registry::new(handlers)?;
+        let schedules = fw_jobs::builtin::schedules()
+            .into_iter()
+            .map(|s| (FRAMEWORK_SOURCE, s))
+            .chain(
+                self.modules
+                    .iter()
+                    .flat_map(|m| m.schedules().into_iter().map(move |s| (m.name(), s))),
+            );
+        let schedules = Schedules::new(schedules, &registry)?;
 
-        // Layers wrap the 404/405 fallbacks too, so those answers get CORS headers.
-        let router = request::fallbacks(router);
-        // Every route can extract AuthUser and Principal, whatever its state type.
-        let router = router.layer(Extension(auth)).layer(Extension(rbac));
-        let router = fw_http::layers::apply(router, &http_config, Some(&rate_limiter));
-        let router = request::context(router);
-        let addr = SocketAddr::new(config.host, config.port);
-        server::serve(router, addr, shutdown_token, config.shutdown_timeout)
-            .await
-            .map_err(Error::Server)?;
-
-        pool.close().await;
-        tracing::info!("shutdown complete");
-        Ok(())
+        let worker = Worker::new(pool.clone(), Arc::new(registry), jobs_config);
+        let grace = ctx.config.shutdown_timeout;
+        let worker_task = tokio::spawn(worker.run(ctx.shutdown.clone(), grace));
+        let scheduler = Scheduler::new(pool.clone(), schedules);
+        let scheduler_task = tokio::spawn(scheduler.run(ctx.shutdown.clone()));
+        Ok(Background {
+            pool,
+            tasks: vec![worker_task, scheduler_task],
+        })
     }
 
     async fn migrate(self, config: KernelConfig) -> Result<(), Error> {
@@ -323,6 +442,7 @@ impl AppBuilder {
     async fn run_migrations(&self, pool: &PgPool) -> Result<(), Error> {
         let mut set = MigrationSet::new();
         set.add(FRAMEWORK_SOURCE, &fw_rbac::MIGRATOR)?;
+        set.add(FRAMEWORK_SOURCE, &fw_jobs::MIGRATOR)?;
         for module in &self.modules {
             if let Some(migrator) = module.migrations() {
                 set.add(module.name(), migrator)?;
@@ -395,6 +515,30 @@ fn log_http_config(config: &HttpConfig) {
         body_limit_bytes = config.body_limit,
         "http settings"
     );
+}
+
+struct Services {
+    ctx: Ctx,
+    redis: ConnectionManager,
+}
+
+/// Worker and scheduler tasks, and their pool.
+struct Background {
+    pool: PgPool,
+    tasks: Vec<JoinHandle<()>>,
+}
+
+impl Background {
+    /// Waits for the tasks after the shutdown token was cancelled. The worker
+    /// itself bounds the wait by the grace period.
+    async fn stop(self) {
+        for task in self.tasks {
+            if let Err(e) = task.await {
+                tracing::error!(error = %e, "background task failed");
+            }
+        }
+        self.pool.close().await;
+    }
 }
 
 struct AdminServices {
