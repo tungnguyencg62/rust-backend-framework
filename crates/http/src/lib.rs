@@ -2,12 +2,14 @@
 //!
 //! See `docs/design.md`, section 7.
 
+pub mod client_ip;
 pub mod config;
 pub mod extract;
 pub mod layers;
 pub mod pagination;
 pub mod validate;
 
+pub use client_ip::ClientIp;
 pub use config::{CorsConfig, CorsOrigins, HttpConfig};
 pub use extract::{Json, Path, Query};
 pub use pagination::{CursorPage, CursorParams, OffsetPage, OffsetParams};
