@@ -10,10 +10,11 @@ workspace = true
 
 [features]
 # OpenAPI description of the admin routes.
-openapi = ["fw-kernel/openapi", "fw-auth/openapi", "dep:utoipa"]
+openapi = ["fw-kernel/openapi", "fw-auth/openapi", "fw-http/openapi", "dep:utoipa"]
 
 [dependencies]
 fw-auth.workspace = true
+fw-http.workspace = true
 fw-kernel.workspace = true
 
 axum.workspace = true

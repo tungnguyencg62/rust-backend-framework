@@ -12,15 +12,14 @@
 //! | `POST /v1/admin/users/{user_id}/ban` | `fw.users:ban` |
 //! | `POST /v1/admin/users/{user_id}/unban` | `fw.users:ban` |
 
-use axum::body::Bytes;
-use axum::extract::{Extension, Path};
+use axum::Router;
+use axum::extract::Extension;
 use axum::http::StatusCode;
 use axum::routing::{get, post, put};
-use axum::{Json, Router};
 use fw_auth::{Auth, AuthError};
+use fw_http::{Json, Path};
 use fw_kernel::AppError;
 use fw_kernel::error::AppResult;
-use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -46,17 +45,6 @@ pub fn router() -> Router {
         )
         .route("/v1/admin/users/{user_id}/ban", post(ban_user))
         .route("/v1/admin/users/{user_id}/unban", post(unban_user))
-}
-
-/// JSON body parsing with errors in the framework's format.
-pub(crate) fn parse_json<T: DeserializeOwned>(body: &Bytes) -> AppResult<T> {
-    serde_json::from_slice(body)
-        .map_err(|e| AppError::bad_request(format!("invalid JSON body: {e}")))
-}
-
-pub(crate) fn parse_user_id(raw: &str) -> AppResult<Uuid> {
-    raw.parse()
-        .map_err(|_| AppError::bad_request("user_id must be a UUID"))
 }
 
 #[derive(Serialize)]
@@ -150,10 +138,9 @@ async fn list_roles(
 async fn create_role(
     principal: Principal,
     Extension(rbac): Extension<Rbac>,
-    body: Bytes,
+    Json(req): Json<CreateRoleRequest>,
 ) -> AppResult<(StatusCode, Json<Role>)> {
     principal.require(ROLES_MANAGE)?;
-    let req: CreateRoleRequest = parse_json(&body)?;
     let role = rbac.create_role(&req.name, req.description.trim()).await?;
     Ok((StatusCode::CREATED, Json(role)))
 }
@@ -208,10 +195,9 @@ async fn set_role_permissions(
     principal: Principal,
     Extension(rbac): Extension<Rbac>,
     Path(name): Path<String>,
-    body: Bytes,
+    Json(req): Json<SetPermissionsRequest>,
 ) -> AppResult<Json<Role>> {
     principal.require(ROLES_MANAGE)?;
-    let req: SetPermissionsRequest = parse_json(&body)?;
     Ok(Json(
         rbac.set_role_permissions(&name, &req.permissions).await?,
     ))
@@ -226,10 +212,9 @@ async fn set_role_permissions(
 async fn user_roles(
     principal: Principal,
     Extension(rbac): Extension<Rbac>,
-    Path(user_id): Path<String>,
+    Path(user_id): Path<Uuid>,
 ) -> AppResult<Json<UserRolesResponse>> {
     principal.require(ROLES_MANAGE)?;
-    let user_id = parse_user_id(&user_id)?;
     Ok(Json(UserRolesResponse {
         user_id,
         roles: rbac.user_roles(user_id).await?,
@@ -250,10 +235,9 @@ async fn assign_role(
     principal: Principal,
     Extension(rbac): Extension<Rbac>,
     Extension(auth): Extension<Auth>,
-    Path((user_id, name)): Path<(String, String)>,
+    Path((user_id, name)): Path<(Uuid, String)>,
 ) -> AppResult<StatusCode> {
     principal.require(ROLES_MANAGE)?;
-    let user_id = parse_user_id(&user_id)?;
     // fw.user_roles has no foreign key to GoTrue, so check here.
     let user = auth
         .gotrue()
@@ -280,10 +264,9 @@ async fn assign_role(
 async fn remove_role(
     principal: Principal,
     Extension(rbac): Extension<Rbac>,
-    Path((user_id, name)): Path<(String, String)>,
+    Path((user_id, name)): Path<(Uuid, String)>,
 ) -> AppResult<StatusCode> {
     principal.require(ROLES_MANAGE)?;
-    let user_id = parse_user_id(&user_id)?;
     rbac.remove_role(user_id, &name).await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -320,16 +303,11 @@ fn is_valid_duration(value: &str) -> bool {
 async fn ban_user(
     principal: Principal,
     Extension(auth): Extension<Auth>,
-    Path(user_id): Path<String>,
-    body: Bytes,
+    Path(user_id): Path<Uuid>,
+    body: Option<Json<BanRequest>>,
 ) -> AppResult<StatusCode> {
     principal.require(USERS_BAN)?;
-    let user_id = parse_user_id(&user_id)?;
-    let req: BanRequest = if body.is_empty() {
-        BanRequest::default()
-    } else {
-        parse_json(&body)?
-    };
+    let req = body.map(|Json(b)| b).unwrap_or_default();
     let duration = match req.duration.as_deref() {
         None => fw_auth::gotrue::PERMANENT_BAN,
         Some(d) if is_valid_duration(d) => d,
@@ -363,10 +341,9 @@ async fn ban_user(
 async fn unban_user(
     principal: Principal,
     Extension(auth): Extension<Auth>,
-    Path(user_id): Path<String>,
+    Path(user_id): Path<Uuid>,
 ) -> AppResult<StatusCode> {
     principal.require(USERS_BAN)?;
-    let user_id = parse_user_id(&user_id)?;
     auth.unban_user(user_id).await?;
     Ok(StatusCode::NO_CONTENT)
 }

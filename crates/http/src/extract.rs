@@ -12,12 +12,13 @@
 //! | query string not parsable | 400 | `bad_request` |
 //!
 //! Use them instead of Axum's: `use fw::http::{Json, Path, Query};`.
-//! [`Json`] is also a response type.
+//! [`Json`] is also a response type. `Option<Json<T>>` is `None` when the
+//! request has no `Content-Type` header (optional body).
 
 use axum::extract::rejection::{JsonRejection, PathRejection, QueryRejection};
-use axum::extract::{FromRequest, FromRequestParts, Request};
-use axum::http::StatusCode;
+use axum::extract::{FromRequest, FromRequestParts, OptionalFromRequest, Request};
 use axum::http::request::Parts;
+use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use fw_kernel::AppError;
 use serde::Serialize;
@@ -35,10 +36,27 @@ where
     type Rejection = AppError;
 
     async fn from_request(req: Request, state: &S) -> Result<Self, Self::Rejection> {
-        match axum::Json::<T>::from_request(req, state).await {
+        match <axum::Json<T> as FromRequest<S>>::from_request(req, state).await {
             Ok(axum::Json(value)) => Ok(Json(value)),
             Err(rejection) => Err(json_rejection(rejection)),
         }
+    }
+}
+
+impl<T, S> OptionalFromRequest<S> for Json<T>
+where
+    T: DeserializeOwned,
+    S: Send + Sync,
+{
+    type Rejection = AppError;
+
+    async fn from_request(req: Request, state: &S) -> Result<Option<Self>, Self::Rejection> {
+        if !req.headers().contains_key(header::CONTENT_TYPE) {
+            return Ok(None);
+        }
+        <Self as FromRequest<S>>::from_request(req, state)
+            .await
+            .map(Some)
     }
 }
 
@@ -141,6 +159,12 @@ pub(crate) mod tests {
         Router::new()
             .route("/json", post(|Json(b): Json<Body1>| async move { Json(b) }))
             .route(
+                "/optional",
+                post(|b: Option<Json<Body1>>| async move {
+                    b.map_or("none".to_string(), |Json(b)| b.n.to_string())
+                }),
+            )
+            .route(
                 "/path/{id}",
                 get(|Path(id): Path<u32>| async move { id.to_string() }),
             )
@@ -174,6 +198,22 @@ pub(crate) mod tests {
             (s, code(&j)),
             (StatusCode::UNSUPPORTED_MEDIA_TYPE, "unsupported_media_type")
         );
+    }
+
+    #[tokio::test]
+    async fn optional_json_body() {
+        let res = app()
+            .oneshot(Request::post("/optional").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        let body = axum::body::to_bytes(res.into_body(), 1024).await.unwrap();
+        assert_eq!(&body[..], b"none");
+
+        let bad = Request::post("/optional")
+            .header("content-type", "application/json")
+            .body(Body::from("{"))
+            .unwrap();
+        assert_eq!(send(app(), bad).await.0, StatusCode::BAD_REQUEST);
     }
 
     #[tokio::test]
