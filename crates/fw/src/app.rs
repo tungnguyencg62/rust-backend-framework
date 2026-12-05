@@ -169,7 +169,7 @@ impl AppBuilder {
         let redis_guard = RedisGuard::new(redis.clone(), &config.redis);
         let revocation = Arc::new(RedisRevocationStore::new(redis_guard.clone()));
         let auth = Auth::new(auth_config, revocation).map_err(Error::Auth)?;
-        let rbac = Rbac::new(pool.clone(), redis.clone(), rbac_config);
+        let rbac = Rbac::new(pool.clone(), redis_guard.clone(), rbac_config);
         self.sync_permissions(&rbac).await?;
         let rate_limiter = RateLimiter::new(redis.clone(), http_config.rate_limit_timeout);
         log_http_config(&http_config);
@@ -245,7 +245,11 @@ impl AppBuilder {
             .await
             .map_err(Error::Redis)?;
         let gotrue = GoTrueClient::new(&auth_config).map_err(Error::GoTrue)?;
-        let rbac = Rbac::new(pool.clone(), redis, rbac_config);
+        let rbac = Rbac::new(
+            pool.clone(),
+            RedisGuard::new(redis, &config.redis),
+            rbac_config,
+        );
         Ok(AdminServices { pool, gotrue, rbac })
     }
 

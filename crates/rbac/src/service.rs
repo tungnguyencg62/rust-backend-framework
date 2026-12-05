@@ -12,11 +12,19 @@
 //! in between, the reader stores its (possibly old) result under the old
 //! epoch, which nobody reads any more. Changes therefore take effect on the
 //! next request, without races.
+//!
+//! Reading the epoch and the entry are two plain `GET`s (no script), so the
+//! two keys may live on different Redis Cluster slots.
+//!
+//! If the epoch cannot be incremented (Redis down), this instance remembers
+//! it, bypasses the cache and retries the increment on later requests. Other
+//! instances may serve their cached entries until `RBAC_CACHE_TTL_SECS` at
+//! worst.
 
 use std::sync::Arc;
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, Ordering};
 
-use redis::aio::ConnectionManager;
+use fw_kernel::redis::{GuardError, RedisGuard};
 use sqlx::PgPool;
 use uuid::Uuid;
 
@@ -28,12 +36,6 @@ use crate::store::{self, PermissionInfo, Role, SyncReport, UserAccess};
 const EPOCH_KEY: &str = "fw:rbac:epoch";
 const ACCESS_KEY_PREFIX: &str = "fw:rbac:access:";
 
-/// Returns `{epoch, cached value or nil}` in one round trip.
-const LOAD_SCRIPT: &str = r"
-local epoch = redis.call('GET', KEYS[1]) or '0'
-return {epoch, redis.call('GET', ARGV[1] .. epoch .. ':' .. ARGV[2])}
-";
-
 /// Cheap to clone; all clones share the same state.
 #[derive(Clone)]
 pub struct Rbac {
@@ -42,34 +44,34 @@ pub struct Rbac {
 
 struct Inner {
     db: PgPool,
-    redis: ConnectionManager,
+    redis: RedisGuard,
     config: RbacConfig,
-    load_script: redis::Script,
+    /// An epoch increment failed: the cache may be stale until it succeeds.
+    invalidation_pending: AtomicBool,
 }
 
 impl Rbac {
-    pub fn new(db: PgPool, redis: ConnectionManager, config: RbacConfig) -> Self {
+    pub fn new(db: PgPool, redis: RedisGuard, config: RbacConfig) -> Self {
         Self {
             inner: Arc::new(Inner {
                 db,
                 redis,
                 config,
-                load_script: redis::Script::new(LOAD_SCRIPT),
+                invalidation_pending: AtomicBool::new(false),
             }),
         }
     }
 
     /// Effective roles and permissions of `user_id`, including `member`.
     ///
-    /// Redis errors or timeouts never deny access: the database is read
-    /// instead.
+    /// Redis errors, timeouts or an open breaker never deny access: the
+    /// database is read instead.
     pub async fn access(&self, user_id: Uuid) -> Result<UserAccess, RbacError> {
-        if self.inner.config.cache_ttl.is_zero() {
+        if self.inner.config.cache_ttl.is_zero() || !self.retry_pending_invalidation().await {
             return store::load_user_access(&self.inner.db, user_id).await;
         }
 
-        let cached = self.with_timeout(self.cache_get(user_id)).await;
-        let epoch = match cached {
+        let epoch = match self.cache_get(user_id).await {
             Ok((_, Some(json))) => match serde_json::from_str(&json) {
                 Ok(access) => return Ok(access),
                 Err(e) => {
@@ -79,18 +81,16 @@ impl Rbac {
             },
             Ok((epoch, None)) => Some(epoch),
             Err(e) => {
-                tracing::warn!(error = %e, "rbac cache unavailable, reading database");
+                log_cache_error(&e, "rbac cache unavailable, reading database");
                 None
             }
         };
 
         let access = store::load_user_access(&self.inner.db, user_id).await?;
         if let Some(epoch) = epoch
-            && let Err(e) = self
-                .with_timeout(self.cache_put(epoch, user_id, &access))
-                .await
+            && let Err(e) = self.cache_put(epoch, user_id, &access).await
         {
-            tracing::warn!(error = %e, "cannot write rbac cache");
+            log_cache_error(&e, "cannot write rbac cache");
         }
         Ok(access)
     }
@@ -165,38 +165,70 @@ impl Rbac {
         Ok(report)
     }
 
-    /// Makes every cached entry unreachable. A failure is logged; cached
-    /// entries then expire after `RBAC_CACHE_TTL_SECS`.
+    /// Makes every cached entry unreachable. On failure the increment is
+    /// retried by later [`access`](Self::access) calls, which bypass the cache
+    /// meanwhile.
     async fn invalidate(&self) {
         if self.inner.config.cache_ttl.is_zero() {
             return;
         }
-        let mut conn = self.inner.redis.clone();
-        let result = self
-            .with_timeout(async move {
-                let _: i64 = redis::cmd("INCR")
-                    .arg(EPOCH_KEY)
-                    .query_async(&mut conn)
-                    .await?;
-                Ok(())
-            })
-            .await;
-        if let Err(e) = result {
+        if let Err(e) = self.incr_epoch().await {
+            self.inner
+                .invalidation_pending
+                .store(true, Ordering::Release);
             tracing::warn!(
                 error = %e,
-                ttl_secs = self.inner.config.cache_ttl.as_secs(),
-                "cannot invalidate rbac cache, changes apply when cached entries expire"
+                "cannot invalidate rbac cache; this instance bypasses the cache until it can"
             );
         }
     }
 
-    async fn cache_get(&self, user_id: Uuid) -> Result<(i64, Option<String>), redis::RedisError> {
+    /// True if the cache may be used: no increment is pending, or the retry
+    /// just succeeded.
+    async fn retry_pending_invalidation(&self) -> bool {
+        if !self.inner.invalidation_pending.load(Ordering::Acquire) {
+            return true;
+        }
+        match self.incr_epoch().await {
+            Ok(()) => {
+                self.inner
+                    .invalidation_pending
+                    .store(false, Ordering::Release);
+                tracing::info!("pending rbac cache invalidation done");
+                true
+            }
+            Err(_) => false,
+        }
+    }
+
+    async fn incr_epoch(&self) -> Result<(), GuardError> {
         self.inner
-            .load_script
-            .key(EPOCH_KEY)
-            .arg(ACCESS_KEY_PREFIX)
-            .arg(user_id.to_string())
-            .invoke_async(&mut self.inner.redis.clone())
+            .redis
+            .run(|mut conn| async move {
+                redis::cmd("INCR")
+                    .arg(EPOCH_KEY)
+                    .query_async::<i64>(&mut conn)
+                    .await
+            })
+            .await
+            .map(|_| ())
+    }
+
+    async fn cache_get(&self, user_id: Uuid) -> Result<(i64, Option<String>), GuardError> {
+        self.inner
+            .redis
+            .run(|mut conn| async move {
+                let epoch: Option<i64> = redis::cmd("GET")
+                    .arg(EPOCH_KEY)
+                    .query_async(&mut conn)
+                    .await?;
+                let epoch = epoch.unwrap_or(0);
+                let value: Option<String> = redis::cmd("GET")
+                    .arg(format!("{ACCESS_KEY_PREFIX}{epoch}:{user_id}"))
+                    .query_async(&mut conn)
+                    .await?;
+                Ok((epoch, value))
+            })
             .await
     }
 
@@ -205,35 +237,29 @@ impl Rbac {
         epoch: i64,
         user_id: Uuid,
         access: &UserAccess,
-    ) -> Result<(), redis::RedisError> {
+    ) -> Result<(), GuardError> {
         let value = serde_json::to_string(access).unwrap_or_default();
         let ttl = self.inner.config.cache_ttl.as_secs().max(1);
-        let _: () = redis::cmd("SET")
-            .arg(format!("{ACCESS_KEY_PREFIX}{epoch}:{user_id}"))
-            .arg(value)
-            .arg("EX")
-            .arg(ttl)
-            .query_async(&mut self.inner.redis.clone())
-            .await?;
-        Ok(())
-    }
-
-    async fn with_timeout<T>(
-        &self,
-        future: impl Future<Output = Result<T, redis::RedisError>>,
-    ) -> Result<T, CacheError> {
-        let limit: Duration = self.inner.config.cache_timeout;
-        match tokio::time::timeout(limit, future).await {
-            Ok(result) => result.map_err(CacheError::Redis),
-            Err(_) => Err(CacheError::Timeout),
-        }
+        self.inner
+            .redis
+            .run(|mut conn| async move {
+                redis::cmd("SET")
+                    .arg(format!("{ACCESS_KEY_PREFIX}{epoch}:{user_id}"))
+                    .arg(value)
+                    .arg("EX")
+                    .arg(ttl)
+                    .query_async::<()>(&mut conn)
+                    .await
+            })
+            .await
     }
 }
 
-#[derive(Debug, thiserror::Error)]
-enum CacheError {
-    #[error(transparent)]
-    Redis(redis::RedisError),
-    #[error("timed out")]
-    Timeout,
+/// An open breaker is expected while Redis is down: `debug`, not one warning
+/// per request.
+fn log_cache_error(e: &GuardError, message: &str) {
+    match e {
+        GuardError::Open => tracing::debug!(error = %e, "{message}"),
+        _ => tracing::warn!(error = %e, "{message}"),
+    }
 }
