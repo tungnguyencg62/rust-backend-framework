@@ -12,6 +12,7 @@ workspace = true
 fw-kernel.workspace = true
 
 chrono.workspace = true
+croner.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sqlx.workspace = true
