@@ -1,5 +1,7 @@
 # Phase 4: HTTP utilities (`fw-http`)
 
+> **Cập nhật ở Phase 4.5:** rate limit dùng Sliding Window Counter (mặc định) hoặc Token Bucket, API `check` nhận `Quota`, mọi lệnh Redis đi qua `RedisGuard`; biến `RATE_LIMIT_TIMEOUT_MS` đã bỏ. Xem `docs/Phase_4.5.md`.
+
 Tài liệu tóm tắt Phase 4: kết quả là gì, code nằm ở đâu, và một request đi qua những lớp middleware nào. Lý do chi tiết nằm trong `docs/design.md`, mục 7.
 
 ## 1. Kết quả của Phase 4
@@ -282,10 +284,10 @@ Module dùng `#[derive(Validate)]` phải thêm `validator` vào `Cargo.toml` c�
 
 ## 10. Hạn chế còn lại
 
-- Rate limit dùng cửa sổ cố định: sát ranh giới cửa sổ, client có thể gửi tới gấp đôi giới hạn.
-- Lua script dùng tên key động, chỉ chạy với Redis đơn, không hỗ trợ Redis Cluster (giống cache RBAC).
+- ~~Rate limit dùng cửa sổ cố định: sát ranh giới cửa sổ, client có thể gửi tới gấp đôi giới hạn.~~ Đã thay bằng Sliding Window Counter (mặc định) và Token Bucket ở Phase 4.5.
+- ~~Lua script dùng tên key động, chỉ chạy với Redis đơn, không hỗ trợ Redis Cluster (giống cache RBAC).~~ Ghi sai: script rate limit chỉ dùng `KEYS[1]`, vốn đúng quy tắc Cluster. Chỉ script RBAC có vấn đề, đã sửa ở Phase 4.5.
 - Không có header `RateLimit-Remaining` cho request còn trong giới hạn, chỉ có `Retry-After` khi bị chặn.
 - Phân trang offset không giới hạn `page`; offset rất lớn làm Postgres quét nhiều dòng.
-- Khi Redis chậm, một request có thể chịu tới ba lần timeout 100 ms: revocation, cache quyền và rate limit.
+- ~~Khi Redis chậm, một request có thể chịu tới ba lần timeout 100 ms: revocation, cache quyền và rate limit.~~ Đã sửa ở Phase 4.5 bằng circuit breaker dùng chung và timeout 50 ms.
 - Chưa có integration test tự động; bảng ở mục 9 làm thủ công.
 - Khi kiểm tra, healthcheck của Postgres trong compose cũ báo healthy quá sớm (trong lúc image chạy init script), làm app kết nối thất bại một lần. Đã ghi lại để sửa ở Phase 7.

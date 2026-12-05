@@ -1,5 +1,7 @@
 # Phase 3: Authorization (`fw-rbac`)
 
+> **Cập nhật ở Phase 4.5:** cache quyền không còn dùng Lua và đi qua `RedisGuard` (timeout 50 ms, circuit breaker); biến `RBAC_CACHE_TIMEOUT_MS` đã bỏ. Xem `docs/Phase_4.5.md`.
+
 Tài liệu tóm tắt Phase 3: kết quả là gì, code nằm ở đâu, và việc kiểm tra quyền, đổi quyền, tạo admin đi qua những bước nào. Lý do chi tiết nằm trong `docs/design.md`, mục 6.
 
 ## 1. Kết quả của Phase 3
@@ -312,7 +314,7 @@ Unit test (`cargo test`): định dạng permission code, prefix `fw.`, trùng l
 
 - Admin route tự parse JSON body và UUID trong path. Phase 4 sẽ chuyển sang extractor chung của `fw-http`.
 - Chưa có integration test tự động; kiểm tra ở mục 11 làm thủ công. Unit test chỉ phủ phần không cần DB.
-- Lua script dùng tên key động nên chỉ chạy với Redis đơn, không hỗ trợ Redis Cluster.
-- Khi Redis chậm, mỗi request chịu thêm tối đa hai lần timeout (revocation và cache quyền), mỗi lần 100 ms.
+- ~~Lua script dùng tên key động nên chỉ chạy với Redis đơn, không hỗ trợ Redis Cluster.~~ Đã sửa ở Phase 4.5: bỏ Lua, dùng hai lệnh `GET`.
+- ~~Khi Redis chậm, mỗi request chịu thêm tối đa hai lần timeout (revocation và cache quyền), mỗi lần 100 ms.~~ Thực tế là tối đa ba lần (thêm rate limit ở Phase 4). Đã sửa ở Phase 4.5 bằng circuit breaker dùng chung và timeout 50 ms.
 - Không đổi tên được role (tên là khóa chính).
 - `create-admin` khi gõ mật khẩu trực tiếp trên terminal vẫn hiện chữ (không dùng thêm crate để ẩn input).
