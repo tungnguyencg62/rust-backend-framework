@@ -1,6 +1,7 @@
 //! Smallest application using the framework: one module with migrations,
-//! permissions, validation, both kinds of pagination, rate limits, public and
-//! authenticated routes, and an OpenAPI description.
+//! permissions, validation, both kinds of pagination, rate limits, background
+//! jobs, a cron schedule, public and authenticated routes, and an OpenAPI
+//! description.
 //!
 //! ```sh
 //! DATABASE_URL=postgres://... REDIS_URL=redis://... JWT_SECRET=... GOTRUE_URL=http://127.0.0.1:9999 \
@@ -74,6 +75,23 @@ impl Module for GreetingsModule {
         perms::ALL
     }
 
+    fn jobs(&self, ctx: &Ctx) -> Vec<JobHandler> {
+        // `ctx.db` here is the worker's pool.
+        let state = JobState { db: ctx.db.clone() };
+        vec![
+            JobHandler::new::<AnnounceGreeting>(state.clone()),
+            JobHandler::new::<CountGreetings>(state),
+        ]
+    }
+
+    fn schedules(&self) -> Vec<Schedule> {
+        vec![Schedule::cron(
+            "greetings.count",
+            "* * * * *",
+            CountGreetings,
+        )]
+    }
+
     fn openapi(&self) -> Option<utoipa::openapi::OpenApi> {
         Some(ApiDoc::openapi())
     }
@@ -92,11 +110,64 @@ struct GreetingsState {
     limiter: RateLimiter,
 }
 
+/// State of the module's jobs.
+#[derive(Clone)]
+struct JobState {
+    db: PgPool,
+}
+
+/// Marks a new greeting as announced. Enqueued in the same transaction as the
+/// insert, so it exists only if the greeting does. Idempotent: running it
+/// twice changes nothing.
+#[derive(Serialize, Deserialize)]
+struct AnnounceGreeting {
+    greeting_id: Uuid,
+}
+
+impl Job for AnnounceGreeting {
+    const NAME: &'static str = "greetings.announce";
+    type State = JobState;
+
+    async fn run(self, state: &JobState, _ctx: &JobContext) -> Result<(), JobError> {
+        let updated = sqlx::query(
+            "UPDATE example_greetings SET announced_at = now()
+             WHERE id = $1 AND announced_at IS NULL",
+        )
+        .bind(self.greeting_id)
+        .execute(&state.db)
+        .await?
+        .rows_affected();
+        if updated == 1 {
+            tracing::info!(greeting_id = %self.greeting_id, "greeting announced");
+        }
+        Ok(())
+    }
+}
+
+/// Logs the number of greetings, every minute (cron schedule).
+#[derive(Serialize, Deserialize)]
+struct CountGreetings;
+
+impl Job for CountGreetings {
+    const NAME: &'static str = "greetings.count";
+    type State = JobState;
+
+    async fn run(self, state: &JobState, _ctx: &JobContext) -> Result<(), JobError> {
+        let count: i64 = sqlx::query_scalar("SELECT count(*) FROM example_greetings")
+            .fetch_one(&state.db)
+            .await?;
+        tracing::info!(count, "greetings counted");
+        Ok(())
+    }
+}
+
 #[derive(Serialize, sqlx::FromRow, ToSchema)]
 struct Greeting {
     id: Uuid,
     text: String,
     author_id: Option<Uuid>,
+    /// Set shortly after creation by the background job `greetings.announce`.
+    announced_at: Option<chrono::DateTime<chrono::Utc>>,
     /// True when the caller wrote this greeting. Always false for anonymous callers.
     #[sqlx(skip)]
     mine: bool,
@@ -145,7 +216,7 @@ async fn list(
     // UUID v7 ids grow with time: the id is both sort key and cursor.
     let after: Option<Uuid> = page.decode()?;
     let mut rows: Vec<Greeting> = sqlx::query_as(
-        "SELECT id, text, author_id FROM example_greetings
+        "SELECT id, text, author_id, announced_at FROM example_greetings
          WHERE ($1::uuid IS NULL OR id < $1)
          ORDER BY id DESC LIMIT $2",
     )
@@ -178,7 +249,7 @@ async fn list_by_page(
         .fetch_one(&s.db)
         .await?;
     let mut rows: Vec<Greeting> = sqlx::query_as(
-        "SELECT id, text, author_id FROM example_greetings
+        "SELECT id, text, author_id, announced_at FROM example_greetings
          ORDER BY id DESC LIMIT $1 OFFSET $2",
     )
     .bind(page.limit())
@@ -218,14 +289,24 @@ async fn create(
         )
         .await?;
     let text = body.text.trim();
+    // The greeting and its job commit together, or not at all.
+    let mut tx = s.db.begin().await?;
     let mut row: Greeting = sqlx::query_as(
         "INSERT INTO example_greetings (text, author_id) VALUES ($1, $2)
-         RETURNING id, text, author_id",
+         RETURNING id, text, author_id, announced_at",
     )
     .bind(text)
     .bind(principal.user_id())
-    .fetch_one(&s.db)
+    .fetch_one(&mut *tx)
     .await?;
+    fw::jobs::enqueue(
+        &mut tx,
+        &AnnounceGreeting {
+            greeting_id: row.id,
+        },
+    )
+    .await?;
+    tx.commit().await?;
     row.mine = true;
     Ok((StatusCode::CREATED, Json(row)))
 }
@@ -243,7 +324,7 @@ async fn get_one(
     State(s): State<GreetingsState>,
     Path(id): Path<Uuid>,
 ) -> AppResult<Json<Greeting>> {
-    sqlx::query_as("SELECT id, text, author_id FROM example_greetings WHERE id = $1")
+    sqlx::query_as("SELECT id, text, author_id, announced_at FROM example_greetings WHERE id = $1")
         .bind(id)
         .fetch_optional(&s.db)
         .await?

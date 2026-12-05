@@ -689,11 +689,11 @@ impl Module for UsersModule {
 // Trong transaction của nghiệp vụ
 let mut tx = db.begin().await?;
 repo::insert_user(&mut tx, ...).await?;
-jobs::enqueue(&mut *tx, &SendWelcomeEmail { user_id }).await?;
+jobs::enqueue(&mut tx, &SendWelcomeEmail { user_id }).await?;
 tx.commit().await?;
 
 // Có tùy chọn
-jobs::enqueue_with(&mut *tx, &job, Enqueue::new()
+jobs::enqueue_with(&mut tx, &job, Enqueue::new()
     .delay(Duration::from_secs(3600))     // hoặc .run_at(thời_điểm)
     .priority(-10)
     .max_attempts(3)

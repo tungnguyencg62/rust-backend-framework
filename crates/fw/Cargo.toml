@@ -41,9 +41,11 @@ uuid.workspace = true
 utoipa-swagger-ui = { workspace = true, optional = true }
 
 [dev-dependencies]
+chrono.workspace = true
 serde.workspace = true
 utoipa.workspace = true
 validator.workspace = true
+tracing.workspace = true
 
 [[example]]
 name = "minimal"

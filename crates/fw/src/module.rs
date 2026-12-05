@@ -31,7 +31,7 @@ pub struct Ctx {
     /// Per-IP limits on routes use [`RateLimit`](fw_http::RateLimit).
     pub rate_limiter: RateLimiter,
     /// Enqueues jobs without a transaction. Inside a transaction use
-    /// `fw::jobs::enqueue(&mut *tx, &job)`.
+    /// `fw::jobs::enqueue(&mut tx, &job)`.
     pub jobs: Jobs,
     pub config: Arc<KernelConfig>,
     /// Cancelled when the application starts shutting down. Long-running

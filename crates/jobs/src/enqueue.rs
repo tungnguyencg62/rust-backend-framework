@@ -4,11 +4,11 @@
 //! // Inside the business transaction: the job exists only if it commits.
 //! let mut tx = db.begin().await?;
 //! repo::insert_user(&mut tx, ...).await?;
-//! jobs::enqueue(&mut *tx, &SendWelcomeEmail { user_id }).await?;
+//! jobs::enqueue(&mut tx, &SendWelcomeEmail { user_id }).await?;
 //! tx.commit().await?;
 //!
 //! // With options
-//! jobs::enqueue_with(&mut *tx, &job, Enqueue::new()
+//! jobs::enqueue_with(&mut tx, &job, Enqueue::new()
 //!     .delay(Duration::from_secs(3600))
 //!     .priority(-10)
 //!     .unique_key(format!("reindex:{post_id}"))
