@@ -4,10 +4,12 @@
 
 pub mod config;
 pub mod enqueue;
+pub mod handler;
 pub mod job;
 
 pub use config::JobsConfig;
 pub use enqueue::{Enqueue, EnqueueError, Enqueued, Jobs, enqueue, enqueue_with};
+pub use handler::{JobHandler, Registry, RegistryError};
 pub use job::{Job, JobContext, JobError, default_backoff};
 
 /// Migrations of `fw.jobs` and `fw.cron_state`.
