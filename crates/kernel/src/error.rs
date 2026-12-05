@@ -18,9 +18,10 @@
 
 use std::borrow::Cow;
 use std::fmt;
+use std::time::Duration;
 
 use axum::Json;
-use axum::http::StatusCode;
+use axum::http::{HeaderName, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use serde::{Deserialize, Serialize};
 
@@ -74,6 +75,7 @@ pub struct AppError {
     code: Cow<'static, str>,
     message: String,
     details: Vec<FieldError>,
+    headers: Vec<(HeaderName, HeaderValue)>,
     #[source]
     source: Option<BoxError>,
 }
@@ -103,6 +105,7 @@ impl AppError {
             code: code.into(),
             message: message.into(),
             details: Vec::new(),
+            headers: Vec::new(),
             source: None,
         }
     }
@@ -141,12 +144,15 @@ impl AppError {
         .with_details(details)
     }
 
-    pub fn rate_limited() -> Self {
+    /// 429 with a `Retry-After` header in whole seconds (at least 1).
+    pub fn rate_limited(retry_after: Duration) -> Self {
+        let secs = retry_after.as_secs_f64().ceil().max(1.0) as u64;
         Self::new(
             StatusCode::TOO_MANY_REQUESTS,
             "rate_limited",
             "too many requests",
         )
+        .with_header(header::RETRY_AFTER, HeaderValue::from(secs))
     }
 
     /// Unexpected failure. The cause is logged, never sent to the client.
@@ -171,6 +177,12 @@ impl AppError {
 
     pub fn with_source(mut self, source: impl Into<BoxError>) -> Self {
         self.source = Some(source.into());
+        self
+    }
+
+    /// Adds a response header, e.g. `Retry-After` or `WWW-Authenticate`.
+    pub fn with_header(mut self, name: HeaderName, value: HeaderValue) -> Self {
+        self.headers.push((name, value));
         self
     }
 
@@ -237,7 +249,11 @@ impl IntoResponse for AppError {
                 request_id: request::current_request_id(),
             },
         };
-        (self.status, Json(body)).into_response()
+        let mut response = (self.status, Json(body)).into_response();
+        for (name, value) in self.headers {
+            response.headers_mut().append(name, value);
+        }
+        response
     }
 }
 
