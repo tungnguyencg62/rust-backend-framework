@@ -31,11 +31,12 @@ pub fn apply(router: Router, config: &HttpConfig, limiter: Option<&RateLimiter>)
     }
     if let Some(limiter) = limiter {
         if config.rate_limit_per_minute > 0 {
+            let mut quota = Quota::per_minute(config.rate_limit_per_minute);
+            if config.rate_limit_burst > 0 {
+                quota = quota.burst(config.rate_limit_burst);
+            }
             router = router.layer(middleware::from_fn_with_state(
-                (
-                    limiter.clone(),
-                    Quota::per_minute(config.rate_limit_per_minute),
-                ),
+                (limiter.clone(), quota),
                 rate_limit::global,
             ));
         }
@@ -128,6 +129,7 @@ mod tests {
                     max_age: Duration::from_secs(600),
                 },
                 rate_limit_per_minute: 0,
+                rate_limit_burst: 0,
                 trusted_proxy_hops: 0,
             },
             None,

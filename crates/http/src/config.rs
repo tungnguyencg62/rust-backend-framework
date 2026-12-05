@@ -9,6 +9,7 @@ use fw_kernel::{ConfigError, Env};
 /// | `CORS_ALLOWED_ORIGINS` | empty: no CORS headers (same-origin only); comma-separated origins, or `*` |
 /// | `CORS_MAX_AGE_SECS` | `600` |
 /// | `RATE_LIMIT_PER_MINUTE` | `0` (off): global limit per client IP |
+/// | `RATE_LIMIT_BURST` | `0`: sliding window; `> 0`: token bucket of this size |
 /// | `TRUSTED_PROXY_HOPS` | `0`: number of reverse proxies in front of the app |
 #[derive(Debug, Clone)]
 pub struct HttpConfig {
@@ -19,6 +20,8 @@ pub struct HttpConfig {
     pub cors: CorsConfig,
     /// Global requests per minute per client IP; 0 disables the global limit.
     pub rate_limit_per_minute: u32,
+    /// 0: sliding window; otherwise token bucket capacity.
+    pub rate_limit_burst: u32,
     /// See [`crate::client_ip`].
     pub trusted_proxy_hops: usize,
 }
@@ -65,6 +68,7 @@ impl HttpConfig {
                     max_age: env.secs("CORS_MAX_AGE_SECS", 600),
                 },
                 rate_limit_per_minute: env.or("RATE_LIMIT_PER_MINUTE", 0),
+                rate_limit_burst: env.or("RATE_LIMIT_BURST", 0),
                 trusted_proxy_hops: env.or("TRUSTED_PROXY_HOPS", 0),
             }
         })

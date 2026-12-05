@@ -389,6 +389,7 @@ fn log_http_config(config: &HttpConfig) {
     tracing::info!(
         cors,
         rate_limit_per_minute = config.rate_limit_per_minute,
+        rate_limit_burst = config.rate_limit_burst,
         trusted_proxy_hops = config.trusted_proxy_hops,
         request_timeout_secs = config.request_timeout.as_secs(),
         body_limit_bytes = config.body_limit,

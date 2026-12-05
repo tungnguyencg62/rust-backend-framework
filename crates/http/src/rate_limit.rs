@@ -29,6 +29,17 @@
 //! It is an estimate that assumes requests of the previous window were spread
 //! evenly; real traffic can deviate slightly from the exact limit.
 //!
+//! # Option: token bucket (GCRA)
+//!
+//! `Quota::per_minute(60).burst(10)`: a bucket of 10 tokens refilled at 60 per
+//! minute (one per second). A client may send 10 requests at once, then one
+//! per second. Suited to API clients that send short bursts but must keep a
+//! steady average.
+//!
+//! It is implemented as GCRA (generic cell rate algorithm): the key stores a
+//! single number, the theoretical arrival time of the next request. No
+//! background refill is needed, and `Retry-After` is exact.
+//!
 //! The time comes from Redis (`TIME`), so instances with skewed clocks agree.
 //! Each script touches a single key passed in `KEYS`.
 //!
@@ -92,20 +103,57 @@ redis.call('PEXPIRE', KEYS[1], win * 2)
 return {1, 0}
 ";
 
+/// KEYS[1]: theoretical arrival time (TAT) in ms. ARGV: emission interval in
+/// ms (window / limit), burst. Returns `{allowed (0/1), retry after in ms}`.
+const TOKEN_BUCKET_SCRIPT: &str = r"
+local interval = tonumber(ARGV[1])
+local burst = tonumber(ARGV[2])
+local t = redis.call('TIME')
+local now = tonumber(t[1]) * 1000 + tonumber(t[2]) / 1000
+
+local tat = tonumber(redis.call('GET', KEYS[1])) or now
+if tat < now then tat = now end
+
+-- a request is allowed once at most `burst` intervals are pending
+local allow_at = tat + interval - burst * interval
+if now < allow_at then
+  return {0, math.max(1, math.ceil(allow_at - now))}
+end
+
+local new_tat = tat + interval
+redis.call('SET', KEYS[1], string.format('%.3f', new_tat), 'PX', math.max(1, math.ceil(new_tat - now)))
+return {1, 0}
+";
+
 /// How many requests a key may make.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Quota {
     limit: u32,
     window: Duration,
+    /// `Some`: token bucket of this capacity; `None`: sliding window.
+    burst: Option<u32>,
 }
 
 impl Quota {
-    /// `limit` requests per `window`. A limit of 0 is treated as 1.
+    /// `limit` requests per `window`, sliding window. A limit of 0 is
+    /// treated as 1.
     pub const fn new(limit: u32, window: Duration) -> Self {
         Self {
             limit: if limit == 0 { 1 } else { limit },
             window,
+            burst: None,
         }
+    }
+
+    /// Switches to a token bucket of `burst` tokens, refilled at
+    /// `limit` per `window`. A burst of 0 is treated as 1.
+    pub const fn burst(mut self, burst: u32) -> Self {
+        self.burst = Some(if burst == 0 { 1 } else { burst });
+        self
+    }
+
+    pub const fn burst_size(&self) -> Option<u32> {
+        self.burst
     }
 
     pub const fn per_second(limit: u32) -> Self {
@@ -138,6 +186,7 @@ pub struct RateLimiter {
 struct Inner {
     redis: RedisGuard,
     sliding_window: redis::Script,
+    token_bucket: redis::Script,
 }
 
 impl RateLimiter {
@@ -146,6 +195,7 @@ impl RateLimiter {
             inner: Arc::new(Inner {
                 redis,
                 sliding_window: redis::Script::new(SLIDING_WINDOW_SCRIPT),
+                token_bucket: redis::Script::new(TOKEN_BUCKET_SCRIPT),
             }),
         }
     }
@@ -160,16 +210,30 @@ impl RateLimiter {
         key: impl Display,
         quota: Quota,
     ) -> Result<(), AppError> {
-        let redis_key = format!("fw:rl:sw:{bucket}:{key}");
         let window_ms = quota.window.as_millis().max(1) as u64;
-        let limit = quota.limit;
-        let script = &self.inner.sliding_window;
+        // The algorithm is part of the key: switching a bucket's algorithm
+        // never meets a value of the other type.
+        let (script, redis_key, args) = match quota.burst {
+            None => (
+                &self.inner.sliding_window,
+                format!("fw:rl:sw:{bucket}:{key}"),
+                [quota.limit.to_string(), window_ms.to_string()],
+            ),
+            Some(burst) => (
+                &self.inner.token_bucket,
+                format!("fw:rl:tb:{bucket}:{key}"),
+                [
+                    (window_ms as f64 / f64::from(quota.limit)).to_string(),
+                    burst.to_string(),
+                ],
+            ),
+        };
         let outcome = self
             .inner
             .redis
             .run(|mut conn| async move {
                 let mut invocation = script.key(redis_key);
-                invocation.arg(limit).arg(window_ms);
+                invocation.arg(&args[0]).arg(&args[1]);
                 invocation.invoke_async::<(u8, u64)>(&mut conn).await
             })
             .await;
@@ -209,6 +273,12 @@ impl RateLimit {
 
     pub const fn per_minute(bucket: &'static str, limit: u32) -> Self {
         Self::new(bucket, Quota::per_minute(limit))
+    }
+
+    /// Token bucket instead of sliding window, see [`Quota::burst`].
+    pub const fn burst(mut self, burst: u32) -> Self {
+        self.quota = self.quota.burst(burst);
+        self
     }
 
     /// Limits every route of `router` (call after adding the routes). All
