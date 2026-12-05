@@ -38,6 +38,7 @@ pub use module::{Ctx, Module};
 
 /// Framework crates, re-exported.
 pub use fw_auth as auth;
+pub use fw_http as http;
 pub use fw_kernel as kernel;
 pub use fw_rbac as rbac;
 
@@ -57,6 +58,10 @@ pub use utoipa;
 pub mod prelude {
     pub use crate::{
         App, AppError, AppResult, AuthUser, Ctx, FieldError, Module, Permission, Principal,
+    };
+    pub use fw_http::{
+        CursorPage, CursorParams, Json, OffsetPage, OffsetParams, Path, Query, RateLimit,
+        ValidatedJson, ValidatedQuery,
     };
     pub use sqlx::migrate::Migrator;
 }

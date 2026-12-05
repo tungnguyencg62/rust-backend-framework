@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use axum::Extension;
 use fw_auth::{Auth, AuthConfig, GoTrueClient, GoTrueError, RedisRevocationStore};
+use fw_http::{CorsOrigins, HttpConfig, RateLimiter};
 use fw_kernel::health::{self, HealthCheck, PostgresCheck};
 use fw_kernel::migrate::{MigrationError, MigrationSet};
 use fw_kernel::redis::{RedisCheck, RedisError};
@@ -141,6 +142,7 @@ impl AppBuilder {
         // Read every config before connecting anywhere, so all mistakes show up at once.
         let auth_config = AuthConfig::from_env()?;
         let rbac_config = RbacConfig::from_env()?;
+        let http_config = HttpConfig::from_env()?;
         #[cfg(feature = "openapi")]
         let docs_enabled =
             fw_kernel::Env::parse(|env| env.or("DOCS_ENABLED", !config.env.is_production()))?;
@@ -167,6 +169,8 @@ impl AppBuilder {
         let auth = Auth::new(auth_config, revocation).map_err(Error::Auth)?;
         let rbac = Rbac::new(pool.clone(), redis.clone(), rbac_config);
         self.sync_permissions(&rbac).await?;
+        let rate_limiter = RateLimiter::new(redis.clone(), http_config.rate_limit_timeout);
+        log_http_config(&http_config);
 
         let shutdown_token = CancellationToken::new();
         shutdown::spawn_signal_handler(shutdown_token.clone());
@@ -177,6 +181,7 @@ impl AppBuilder {
             redis: redis.clone(),
             auth: auth.clone(),
             rbac: rbac.clone(),
+            rate_limiter: rate_limiter.clone(),
             config: config.clone(),
             shutdown: shutdown_token.clone(),
         };
@@ -199,8 +204,12 @@ impl AppBuilder {
             tracing::info!("API docs at /docs, document at /openapi.json");
         }
 
+        // Layers wrap the 404/405 fallbacks too, so those answers get CORS headers.
+        let router = request::fallbacks(router);
         // Every route can extract AuthUser and Principal, whatever its state type.
-        let router = request::wrap(router.layer(Extension(auth)).layer(Extension(rbac)));
+        let router = router.layer(Extension(auth)).layer(Extension(rbac));
+        let router = fw_http::layers::apply(router, &http_config, Some(&rate_limiter));
+        let router = request::context(router);
         let addr = SocketAddr::new(config.host, config.port);
         server::serve(router, addr, shutdown_token, config.shutdown_timeout)
             .await
@@ -362,6 +371,22 @@ impl AppBuilder {
         }
         Ok(())
     }
+}
+
+fn log_http_config(config: &HttpConfig) {
+    let cors = match &config.cors.allowed_origins {
+        CorsOrigins::None => "off (same-origin only)".to_string(),
+        CorsOrigins::Any => "any origin".to_string(),
+        CorsOrigins::List(list) => list.join(", "),
+    };
+    tracing::info!(
+        cors,
+        rate_limit_per_minute = config.rate_limit_per_minute,
+        trusted_proxy_hops = config.trusted_proxy_hops,
+        request_timeout_secs = config.request_timeout.as_secs(),
+        body_limit_bytes = config.body_limit,
+        "http settings"
+    );
 }
 
 struct AdminServices {

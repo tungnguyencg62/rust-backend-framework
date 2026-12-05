@@ -909,6 +909,7 @@ dependencies = [
  "clap",
  "dotenvy",
  "fw-auth",
+ "fw-http",
  "fw-kernel",
  "fw-rbac",
  "redis",

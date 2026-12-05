@@ -2,6 +2,7 @@ use std::sync::Arc;
 
 use axum::Router;
 use fw_auth::Auth;
+use fw_http::RateLimiter;
 use fw_kernel::KernelConfig;
 use fw_rbac::{Permission, Rbac};
 use redis::aio::ConnectionManager;
@@ -21,6 +22,9 @@ pub struct Ctx {
     /// Role and permission management. Handlers check permissions with the
     /// [`Principal`](fw_rbac::Principal) extractor instead.
     pub rbac: Rbac,
+    /// Redis rate limiter for limits keyed by anything, e.g. the user id.
+    /// Per-IP limits on routes use [`RateLimit`](fw_http::RateLimit).
+    pub rate_limiter: RateLimiter,
     pub config: Arc<KernelConfig>,
     /// Cancelled when the application starts shutting down. Long-running
     /// tasks started by a module should stop when it fires.
