@@ -2,6 +2,7 @@
 //!
 //! See `docs/design.md`, section 8.
 
+pub mod builtin;
 pub mod config;
 pub mod enqueue;
 pub mod handler;
