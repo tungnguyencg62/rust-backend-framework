@@ -43,17 +43,24 @@ impl<S: Send + Sync> FromRequestParts<S> for ClientIp {
 }
 
 pub fn client_ip(parts: &Parts) -> Option<IpAddr> {
-    let peer = parts
-        .extensions
+    from_parts(&parts.extensions, &parts.headers)
+}
+
+/// Same as [`client_ip`], for middleware that holds a whole request.
+pub fn from_request<B>(req: &axum::http::Request<B>) -> Option<IpAddr> {
+    from_parts(req.extensions(), req.headers())
+}
+
+fn from_parts(extensions: &axum::http::Extensions, headers: &HeaderMap) -> Option<IpAddr> {
+    let peer = extensions
         .get::<ConnectInfo<SocketAddr>>()
         .map(|ConnectInfo(addr)| addr.ip());
-    let hops = parts
-        .extensions
+    let hops = extensions
         .get::<TrustedProxies>()
         .copied()
         .unwrap_or_default()
         .0;
-    resolve(peer, &parts.headers, hops)
+    resolve(peer, headers, hops)
 }
 
 /// Walks from the TCP peer leftwards through `X-Forwarded-For`, one entry per

@@ -8,6 +8,9 @@ use fw_kernel::{ConfigError, Env};
 /// | `HTTP_REQUEST_TIMEOUT_SECS` | `30`, `0` disables |
 /// | `CORS_ALLOWED_ORIGINS` | empty: no CORS headers (same-origin only); comma-separated origins, or `*` |
 /// | `CORS_MAX_AGE_SECS` | `600` |
+/// | `RATE_LIMIT_PER_MINUTE` | `0` (off): global limit per client IP |
+/// | `RATE_LIMIT_TIMEOUT_MS` | `100` |
+/// | `TRUSTED_PROXY_HOPS` | `0`: number of reverse proxies in front of the app |
 #[derive(Debug, Clone)]
 pub struct HttpConfig {
     /// Largest request body accepted by the body extractors.
@@ -15,6 +18,12 @@ pub struct HttpConfig {
     /// Requests taking longer are cancelled and answered with 503.
     pub request_timeout: Duration,
     pub cors: CorsConfig,
+    /// Global requests per minute per client IP; 0 disables the global limit.
+    pub rate_limit_per_minute: u32,
+    /// Redis slower than this is skipped and the request allowed.
+    pub rate_limit_timeout: Duration,
+    /// See [`crate::client_ip`].
+    pub trusted_proxy_hops: usize,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -58,6 +67,9 @@ impl HttpConfig {
                     allowed_origins,
                     max_age: env.secs("CORS_MAX_AGE_SECS", 600),
                 },
+                rate_limit_per_minute: env.or("RATE_LIMIT_PER_MINUTE", 0),
+                rate_limit_timeout: Duration::from_millis(env.or("RATE_LIMIT_TIMEOUT_MS", 100)),
+                trusted_proxy_hops: env.or("TRUSTED_PROXY_HOPS", 0),
             }
         })
     }

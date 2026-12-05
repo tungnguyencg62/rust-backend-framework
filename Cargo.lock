@@ -949,11 +949,13 @@ dependencies = [
  "axum",
  "base64 0.23.1",
  "fw-kernel",
+ "redis",
  "serde",
  "serde_json",
  "tokio",
  "tower",
  "tower-http 0.7.1",
+ "tracing",
  "utoipa",
  "validator",
 ]

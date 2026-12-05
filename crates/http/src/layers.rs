@@ -2,6 +2,7 @@
 
 use std::time::Duration;
 
+use axum::Extension;
 use axum::Router;
 use axum::extract::{DefaultBodyLimit, Request, State};
 use axum::http::{HeaderName, HeaderValue, Method, StatusCode, header};
@@ -10,13 +11,17 @@ use axum::response::{IntoResponse, Response};
 use fw_kernel::AppError;
 use tower_http::cors::{AllowOrigin, CorsLayer};
 
+use crate::client_ip::TrustedProxies;
 use crate::config::{CorsConfig, CorsOrigins, HttpConfig};
+use crate::rate_limit::{self, RateLimiter};
 
-/// Adds, from innermost to outermost: body size limit, request timeout, CORS.
+/// Adds, from innermost to outermost: body size limit, request timeout,
+/// global rate limit, the `RateLimiter` and `TrustedProxies` extensions, CORS.
 ///
-/// CORS is outermost so that every answer, errors included, carries the CORS
-/// headers; otherwise browsers hide the error body from the frontend.
-pub fn apply(router: Router, config: &HttpConfig) -> Router {
+/// CORS is outermost so that every answer, errors and 429 included, carries
+/// the CORS headers; otherwise browsers hide the error body from the frontend.
+/// Without a `limiter` no rate limit applies (used in tests).
+pub fn apply(router: Router, config: &HttpConfig, limiter: Option<&RateLimiter>) -> Router {
     let mut router = router.layer(DefaultBodyLimit::max(config.body_limit));
     if !config.request_timeout.is_zero() {
         router = router.layer(middleware::from_fn_with_state(
@@ -24,6 +29,16 @@ pub fn apply(router: Router, config: &HttpConfig) -> Router {
             timeout,
         ));
     }
+    if let Some(limiter) = limiter {
+        if config.rate_limit_per_minute > 0 {
+            router = router.layer(middleware::from_fn_with_state(
+                (limiter.clone(), config.rate_limit_per_minute),
+                rate_limit::global,
+            ));
+        }
+        router = router.layer(Extension(limiter.clone()));
+    }
+    router = router.layer(Extension(TrustedProxies(config.trusted_proxy_hops)));
     if let Some(cors) = cors_layer(&config.cors) {
         router = router.layer(cors);
     }
@@ -109,7 +124,11 @@ mod tests {
                     allowed_origins: CorsOrigins::List(vec!["http://localhost:5173".into()]),
                     max_age: Duration::from_secs(600),
                 },
+                rate_limit_per_minute: 0,
+                rate_limit_timeout: Duration::from_millis(100),
+                trusted_proxy_hops: 0,
             },
+            None,
         )
     }
 
