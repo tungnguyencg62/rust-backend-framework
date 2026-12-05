@@ -189,6 +189,9 @@ impl FromStr for AppEnv {
 /// | `DB_MIGRATE_ON_START` | `true` |
 /// | `REDIS_URL` | required |
 /// | `REDIS_TIMEOUT_MS` | `2000` |
+/// | `REDIS_GUARD_TIMEOUT_MS` | `50` |
+/// | `REDIS_BREAKER_FAILURES` | `5` |
+/// | `REDIS_BREAKER_COOLDOWN_SECS` | `5` |
 ///
 /// The log filter comes from `RUST_LOG` (default
 /// [`DEFAULT_FILTER`](crate::logging::DEFAULT_FILTER)).
@@ -207,8 +210,16 @@ pub struct KernelConfig {
 #[derive(Debug, Clone)]
 pub struct RedisConfig {
     pub url: Secret,
-    /// Timeout for connecting and for each command.
+    /// Timeout for connecting, and upper bound for every command.
     pub timeout: Duration,
+    /// Timeout of calls made through [`RedisGuard`](crate::redis::RedisGuard):
+    /// calls that have a fallback (revocation check, permission cache, rate
+    /// limit), so waiting long for them is worse than skipping them.
+    pub guard_timeout: Duration,
+    /// Consecutive failures that open the circuit breaker.
+    pub breaker_failures: u32,
+    /// How long the breaker stays open before one probe call is allowed.
+    pub breaker_cooldown: Duration,
 }
 
 #[derive(Debug, Clone)]
@@ -252,6 +263,9 @@ impl KernelConfig {
                         "REDIS_TIMEOUT_MS",
                         crate::redis::DEFAULT_TIMEOUT.as_millis() as u64,
                     )),
+                    guard_timeout: Duration::from_millis(env.or("REDIS_GUARD_TIMEOUT_MS", 50)),
+                    breaker_failures: env.or("REDIS_BREAKER_FAILURES", 5),
+                    breaker_cooldown: env.secs("REDIS_BREAKER_COOLDOWN_SECS", 5),
                 },
             }
         })
