@@ -51,7 +51,8 @@ impl Module for GreetingsModule {
             db: ctx.db.clone(),
             limiter: ctx.rate_limiter.clone(),
         };
-        // Public reads: at most 120 requests per minute per client IP.
+        // Public reads: at most 120 requests per minute per client IP
+        // (sliding window).
         let reads = Router::new()
             .route("/v1/greetings", get(list))
             .route("/v1/greetings/by-page", get(list_by_page))
@@ -188,7 +189,8 @@ async fn list_by_page(
     Ok(Json(OffsetPage::new(rows, &page, total)))
 }
 
-/// Requires `greetings:create`. At most 10 per minute per user.
+/// Requires `greetings:create`. Per user: bursts of up to 3, then 10 per
+/// minute on average (token bucket).
 #[utoipa::path(
     post,
     path = "/v1/greetings",
@@ -212,7 +214,7 @@ async fn create(
         .check(
             "greetings.create",
             principal.user_id(),
-            Quota::per_minute(10),
+            Quota::per_minute(10).burst(3),
         )
         .await?;
     let text = body.text.trim();
