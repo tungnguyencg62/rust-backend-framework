@@ -55,6 +55,8 @@ pub enum Error {
     GoTrue(#[source] GoTrueError),
     #[error("{0}")]
     Command(String),
+    #[error(transparent)]
+    JobsAdmin(#[from] fw_jobs::store::AdminError),
     #[error("http server failed")]
     Server(#[source] std::io::Error),
 }
@@ -138,6 +140,7 @@ impl AppBuilder {
             Command::RevokeRole { user_id, role } => {
                 self.change_role(config, user_id, &role, false).await
             }
+            Command::Jobs { command } => self.jobs_command(config, command).await,
         };
 
         match result {
@@ -437,6 +440,27 @@ impl AppBuilder {
         }
         services.pool.close().await;
         Ok(())
+    }
+
+    /// Needs the database only.
+    async fn jobs_command(
+        self,
+        config: KernelConfig,
+        command: crate::cli::JobsCommand,
+    ) -> Result<(), Error> {
+        self.check_modules()?;
+        let pool = db::connect(&DbConfig {
+            max_connections: 2,
+            ..config.db.clone()
+        })
+        .await
+        .map_err(Error::Database)?;
+        if config.db.migrate_on_start {
+            self.run_migrations(&pool).await?;
+        }
+        let result = crate::jobs_cli::run(&pool, command).await;
+        pool.close().await;
+        Ok(result?)
     }
 
     async fn run_migrations(&self, pool: &PgPool) -> Result<(), Error> {

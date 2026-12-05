@@ -1,4 +1,5 @@
 use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
+use fw_jobs::JobStatus;
 use uuid::Uuid;
 
 #[derive(Parser)]
@@ -42,6 +43,37 @@ pub enum Command {
         user_id: Uuid,
         #[arg(long)]
         role: String,
+    },
+    /// Inspect and repair the job queue
+    Jobs {
+        #[command(subcommand)]
+        command: JobsCommand,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum JobsCommand {
+    /// List jobs, newest first
+    List {
+        /// pending, running, done, dead or cancelled
+        #[arg(long, value_parser = crate::jobs_cli::parse_status)]
+        status: Option<JobStatus>,
+        /// Exact job name, e.g. users.send_welcome_email
+        #[arg(long)]
+        name: Option<String>,
+        #[arg(long, default_value_t = 50)]
+        limit: i64,
+    },
+    /// Show one job as JSON, including its payload
+    Show { id: i64 },
+    /// Queue a dead or cancelled job again, with attempts reset
+    Retry { id: i64 },
+    /// Cancel a pending job
+    Cancel { id: i64 },
+    /// Delete dead jobs that finished more than N days ago
+    PurgeDead {
+        #[arg(long, default_value_t = 30)]
+        older_than_days: u64,
     },
 }
 

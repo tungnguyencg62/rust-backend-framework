@@ -31,6 +31,7 @@ mod app;
 mod cli;
 #[cfg(feature = "openapi")]
 mod docs;
+mod jobs_cli;
 mod module;
 
 pub use app::{App, AppBuilder, Error};

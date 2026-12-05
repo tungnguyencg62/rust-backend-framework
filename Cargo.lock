@@ -929,6 +929,7 @@ dependencies = [
  "fw-rbac",
  "redis",
  "serde",
+ "serde_json",
  "sqlx",
  "thiserror",
  "tokio",
