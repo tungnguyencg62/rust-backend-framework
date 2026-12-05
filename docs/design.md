@@ -57,7 +57,7 @@ trait Module: Send + Sync + 'static {
     #[cfg(feature = "openapi")]
     fn openapi(&self) -> Option<utoipa::openapi::OpenApi> { None }
     // Phase sau:
-    fn jobs(&self) -> Vec<JobHandler> { vec![] }
+    fn jobs(&self, ctx: &Ctx) -> Vec<JobHandler> { vec![] }
     fn schedules(&self) -> Vec<Schedule> { vec![] }
     fn channel_policies(&self) -> Vec<ChannelPolicy> { vec![] }
 }
@@ -186,8 +186,7 @@ app migrate               # chạy migration rồi thoát
 app create-admin --email <email> [--password <password>]
 app grant-role --user-id <uuid> --role <role>
 app revoke-role --user-id <uuid> --role <role>
-app jobs list --dead
-app jobs retry <job_id>
+app jobs list|show|retry|cancel|purge-dead   # mục 8
 ```
 
 ## 5. Authentication và Session
@@ -596,91 +595,185 @@ request_context (request id, span, access log)
 
 ## 8. Background Jobs
 
+Crate `fw-jobs`.
+
 ### Nguyên tắc
 
-- Queue nằm trên Postgres, bảng `fw.jobs`. Không thêm phụ thuộc mới.
+- Queue nằm trên Postgres, bảng `fw.jobs`. Không thêm hạ tầng mới.
 - Job được ghi **trong cùng transaction** với dữ liệu nghiệp vụ: dữ liệu commit thì job tồn tại, rollback thì job mất.
-- Đảm bảo **chạy ít nhất một lần**. Có thể chạy hai lần trong trường hợp hiếm, nên **job phải idempotent**.
+- Đảm bảo **chạy ít nhất một lần**. Có thể chạy hai lần trong trường hợp hiếm (worker chết giữa chừng, job bị hủy vì quá timeout), nên **job phải idempotent**.
+- Mọi mốc thời gian (`run_at`, `locked_until`, tick của cron) lấy từ `now()` của Postgres, nên các instance lệch đồng hồ vẫn khớp nhau.
 
 ### Bảng
 
 ```sql
 fw.jobs (
-  id, queue, name, payload JSONB,
-  status,          -- pending | running | done | failed | dead
+  id            BIGINT identity,      -- số nguyên để gõ trong CLI: app jobs retry 42
+  queue         TEXT 'default',       -- có sẵn, bản đầu chỉ dùng 'default'
+  name          TEXT,                 -- Job::NAME
+  payload       JSONB,
+  status        TEXT,                 -- pending | running | done | dead | cancelled
+  priority      SMALLINT 0,           -- nhỏ hơn chạy trước
   attempts, max_attempts,
-  run_at,          -- thời điểm sớm nhất được chạy
-  locked_until,    -- hạn worker giữ job
-  last_error, unique_key, created_at, finished_at
+  run_at,                             -- thời điểm sớm nhất được chạy
+  locked_until, locked_by,            -- hạn giữ job và worker đang giữ
+  last_error, unique_key,
+  created_at, started_at, finished_at
 )
+fw.cron_state (name PK, last_tick)    -- mỗi mốc cron chỉ tạo một job
 ```
 
-Cột `queue` có sẵn nhưng bản đầu chỉ dùng một hàng đợi `default`. Thêm nhiều hàng đợi sau này không cần migrate.
+- `id` dùng `BIGINT` thay vì UUID v7 (quy ước chung ở mục 7): bảng ghi xóa liên tục, index nhỏ hơn, và id ngắn để gõ trong CLI.
+- Job đang chờ thử lại vẫn là `pending`, với `attempts > 0`, `last_error` và `run_at` ở tương lai. Không có trạng thái `failed` riêng.
 
 ### Vòng đời
 
 ```
-pending ──worker nhận──▶ running ──thành công──▶ done
-   ▲                        │
-   └── lỗi, còn lượt thử ───┤ (run_at = now + backoff)
-                            └── lỗi, hết lượt ──▶ dead
+                 ┌──────── lỗi, còn lượt (run_at = now + backoff) ────────┐
+                 ▼                                                         │
+enqueue ──▶ pending ──worker nhận──▶ running ──thành công──▶ done          │
+              │  ▲                     │  └─────────────────────────────────┘
+              │  │                     ├── lỗi Permanent / hết lượt ──▶ dead
+              │  └─ app tắt: trả lại ──┤
+              │     (không tính lượt)  └── quá hạn giữ (worker chết) ──▶ pending hoặc dead
+              └── app jobs cancel ──▶ cancelled
+dead, cancelled ── app jobs retry ──▶ pending (attempts = 0)
 ```
 
-### Worker
+### Viết job
 
-1. **Nhận job**: `UPDATE ... WHERE id IN (SELECT ... FOR UPDATE SKIP LOCKED)`, đặt `running` và `locked_until`, **commit ngay**.
-2. **Chạy job** khi không giữ transaction hay lock nào.
-3. **Ghi kết quả** bằng một câu UPDATE ngắn.
-
-- Worker chết giữa chừng thì `locked_until` hết hạn và worker khác nhận lại job.
-- Phát hiện job mới bằng polling 500ms (cấu hình được). `LISTEN/NOTIFY` để dành cho sau.
-- Số job chạy song song: `JOBS_CONCURRENCY`, mặc định 4.
-- Graceful shutdown: ngừng nhận job mới, chờ job đang chạy trong thời gian cấu hình được.
-- Job `done` bị xóa sau 7 ngày (cấu hình được). Job `dead` được giữ lại.
-- Xử lý job `dead`: chỉ bằng CLI, xem bảng qua Adminer. Không có REST API.
-
-### API cho dev
+Job có state riêng của module, giống cách module tạo state cho route (mục 11). Dependency bên ngoài (mailer, thanh toán) nằm trong state nên mock được khi test.
 
 ```rust
 #[derive(Serialize, Deserialize)]
 pub struct SendWelcomeEmail { pub user_id: Uuid }
 
-#[async_trait]
 impl Job for SendWelcomeEmail {
     const NAME: &'static str = "users.send_welcome_email";
-    async fn run(&self, ctx: &JobContext) -> Result<(), JobError> { /* ... */ }
+    type State = UsersState;
+
+    // Tùy chọn, có mặc định:
+    // const MAX_ATTEMPTS: u32 = 10;
+    // const TIMEOUT: Duration = Duration::from_secs(300);
+    // const PRIORITY: i16 = 0;
+    // fn backoff(attempt: u32) -> Duration { ... }
+
+    async fn run(self, state: &UsersState, ctx: &JobContext) -> Result<(), JobError> {
+        state.mailer.send_welcome(self.user_id).await?;   // lỗi bất kỳ qua `?` → thử lại
+        Ok(())
+    }
 }
 
-// Đẩy job trong transaction
-jobs::enqueue(&mut tx, SendWelcomeEmail { user_id }).await?;
-
-// Có tùy chọn
-jobs::enqueue_with(&mut tx, job, EnqueueOptions {
-    run_at: Some(later),
-    max_attempts: 5,
-    unique_key: Some(format!("welcome:{user_id}")),
-    ..Default::default()
-}).await?;
+impl Module for UsersModule {
+    fn jobs(&self, ctx: &Ctx) -> Vec<JobHandler> {
+        vec![JobHandler::new::<SendWelcomeEmail>(UsersState::new(ctx))]
+    }
+}
 ```
 
-`JobError` có hai loại để worker biết có nên thử lại:
+`JobError`:
+
+| Biến thể | Tạo bằng | Worker làm gì |
+|---|---|---|
+| `Retry` | `?` trên lỗi bất kỳ, hoặc `JobError::retry(e)` | Thử lại sau `backoff(attempt)` |
+| `RetryAfter` | `JobError::retry_after(duration, e)` | Thử lại sau đúng `duration` (ví dụ dịch vụ ngoài trả `Retry-After`) |
+| `Permanent` | `JobError::permanent(e)` | Chuyển thẳng sang `dead` |
+
+- Tên job: `<module>.<việc>`, prefix `fw.` dành cho framework. Trùng tên giữa các module thì app dừng lúc khởi động.
+- Payload không đọc được (đổi kiểu field mà job cũ còn trong hàng đợi) là lỗi Permanent: chuyển `dead`, sửa code xong thì `app jobs retry`.
+- **Đổi `NAME` của job** thì phải chờ job cũ chạy hết, vì worker chỉ nhận tên nó biết.
+
+### Đẩy job
 
 ```rust
-pub enum JobError {
-    Retryable(BoxError),  // lỗi mạng, timeout → thử lại theo backoff
-    Permanent(BoxError),  // dữ liệu sai, không thể thành công → chuyển thẳng sang dead
-}
+// Trong transaction của nghiệp vụ
+let mut tx = db.begin().await?;
+repo::insert_user(&mut tx, ...).await?;
+jobs::enqueue(&mut *tx, &SendWelcomeEmail { user_id }).await?;
+tx.commit().await?;
+
+// Có tùy chọn
+jobs::enqueue_with(&mut *tx, &job, Enqueue::new()
+    .delay(Duration::from_secs(3600))     // hoặc .run_at(thời_điểm)
+    .priority(-10)
+    .max_attempts(3)
+    .unique_key(format!("reindex:{post_id}"))
+).await?;
+
+// Không có transaction
+ctx.jobs.enqueue(&job).await?;
 ```
+
+- Kết quả `Enqueued { id, duplicate }`.
+- **`unique_key` chỉ chặn trùng khi job cùng tên cùng key còn `pending` hoặc `running`** (unique index có điều kiện). Trùng thì không tạo job mới, trả id của job đang có (`duplicate: true`). Dùng để gom: 10 lần sửa bài chỉ tạo một job reindex đang chờ. Yêu cầu "chỉ làm một lần" là quy tắc nghiệp vụ, lưu ở dữ liệu của module (ví dụ cột `welcome_sent_at`).
+
+### Worker
+
+1. **Nhận job**: một câu `UPDATE ... FROM (SELECT ... FOR UPDATE SKIP LOCKED)`, sắp theo `priority, run_at, id`, chỉ lấy tên job worker đã đăng ký, đúng số chỗ trống. Đặt `running`, tăng `attempts`, `locked_until = now() + TIMEOUT + 30 giây`, `locked_by = id worker`. Commit ngay.
+2. **Chạy job** trong task riêng, không giữ transaction hay lock nào, với `tokio::time::timeout(TIMEOUT)`. Panic trong job được bắt và tính là lỗi có thể thử lại.
+3. **Ghi kết quả** bằng một câu UPDATE có điều kiện `locked_by` và `attempts` khớp, để worker chậm không ghi đè kết quả của lần chạy sau.
+
+- **Timeout thay cho heartbeat**: job quá `TIMEOUT` bị hủy. Thời gian giữ dài hơn timeout 30 giây, nên không bao giờ có hai worker chạy cùng một job.
+- **Worker chết**: mỗi worker quét định kỳ các job `running` quá hạn giữ, trả về `pending` (hoặc `dead` nếu hết lượt).
+- **Deploy cuốn chiếu**: worker chỉ nhận tên job nó đã đăng ký. Job mới do API bản mới tạo nằm chờ worker bản mới, không bị worker cũ chuyển sang `dead`.
+- **Tắt app**: ngừng nhận job mới, chờ job đang chạy trong `SHUTDOWN_TIMEOUT_SECS`, rồi trả các job chưa xong về `pending` (không tính lượt thử). Nhờ vậy sau deploy job chạy lại ngay, không phải chờ hết hạn giữ.
+- **Backoff mặc định**: `15 giây × 2^(n−1)`, tối đa 1 giờ, lệch ngẫu nhiên ±20% (tính bằng `random()` trong SQL). Với 10 lượt: 15s, 30s, 1m, 2m, 4m, 8m, 16m, 32m, 1h, tổng khoảng 2 giờ trước khi `dead`.
+- **Kết nối DB riêng**: worker và state của job dùng pool riêng (`JOBS_DB_MAX_CONNECTIONS`, mặc định số job song song + 2), nên job nặng không chiếm kết nối của request HTTP.
+- **Polling** `JOBS_POLL_INTERVAL_MS` (500). Có job vừa xong thì nhận tiếp ngay, không chờ hết chu kỳ. `LISTEN/NOTIFY` để dành cho sau.
+- **Log**: mỗi job có span `job_id`, `name`, `attempt`. Thành công log `debug`, lỗi còn lượt `warn`, chuyển `dead` `error`.
+- **Dọn dẹp**: job cron có sẵn `fw.jobs.cleanup` chạy mỗi giờ, xóa job `done` và `cancelled` cũ hơn `JOBS_RETENTION_DAYS` (7), theo từng lô để không khóa bảng lâu. Job `dead` giữ cho tới khi xóa bằng CLI.
 
 ### Job định kỳ (cron)
 
 ```rust
 fn schedules(&self) -> Vec<Schedule> {
-    vec![Schedule::cron("0 3 * * *", CleanupJob)]
+    vec![
+        Schedule::cron("users.cleanup", "0 3 * * *", CleanupJob),       // 3:00 UTC mỗi ngày
+        Schedule::every("users.sync", Duration::from_secs(30), SyncJob),
+        Schedule::cron("reports.daily", "0 1 * * *", ReportJob).allow_overlap().catch_up(),
+    ]
 }
 ```
 
-Khi chạy nhiều instance, mỗi mốc thời gian chỉ tạo một job nhờ `unique_key` theo mốc đó.
+- Cú pháp 5 trường chuẩn (`phút giờ ngày tháng thứ`), **chỉ UTC**. Chu kỳ dưới một phút dùng `Schedule::every`, mốc căn theo bội số của chu kỳ tính từ epoch nên mọi instance tính cùng mốc.
+- Biểu thức sai, trùng tên lịch, hoặc lịch dùng job chưa đăng ký: app dừng lúc khởi động.
+- **Đúng một job mỗi mốc** khi chạy nhiều instance: instance nào cập nhật được `fw.cron_state.last_tick` (điều kiện `last_tick < mốc`) thì tạo job, trong cùng transaction.
+- **Lần trước chưa xong khi tới mốc mới**: mặc định bỏ qua mốc mới (job dùng `unique_key` theo tên lịch); `.allow_overlap()` để chạy chồng.
+- **Bỏ lỡ mốc vì mọi instance đều tắt**: mặc định bỏ qua; `.catch_up()` chạy bù **một** lần cho mốc gần nhất khi khởi động lại. Lịch mới (chưa có trong `fw.cron_state`) không chạy bù lần đầu deploy.
+- Bộ lập lịch chạy trong mọi process có worker (`serve` và `worker`).
+
+### Chế độ chạy và CLI
+
+```
+app serve            # API + worker + bộ lập lịch (mặc định)
+app serve --no-jobs  # chỉ API
+app worker           # chỉ worker + bộ lập lịch, không HTTP
+
+app jobs list [--status <s>] [--name <n>] [--limit 50]
+app jobs show <id>
+app jobs retry <id>                    # dead hoặc cancelled → pending, attempts = 0
+app jobs cancel <id>                   # chỉ job pending
+app jobs purge-dead [--older-than-days 30]
+```
+
+- Job đang `running` không hủy được: Rust không có cách dừng an toàn một future đang chạy ở giữa, ngoài timeout.
+- Không có REST API cho job. Xem bảng qua Adminer.
+
+### Biến môi trường
+
+| Biến | Mặc định |
+|---|---|
+| `JOBS_CONCURRENCY` | `4` |
+| `JOBS_POLL_INTERVAL_MS` | `500` |
+| `JOBS_DB_MAX_CONNECTIONS` | `JOBS_CONCURRENCY + 2` |
+| `JOBS_RETENTION_DAYS` | `7` |
+
+### Chưa làm ở bản đầu
+
+- Nhiều hàng đợi (cột `queue` có sẵn).
+- `LISTEN/NOTIFY` để nhận job ngay thay vì polling.
+- Job chạy trong cùng transaction với câu đánh dấu `done` (đúng một lần thật sự cho job chỉ ghi DB). Thêm sau không cần đổi schema.
+- Múi giờ cho cron.
 
 ## 9. Realtime (Centrifugo)
 
