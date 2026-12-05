@@ -167,9 +167,14 @@ impl JobContext {
         self.attempt >= self.max_attempts
     }
 
-    /// The worker's pool, e.g. to enqueue follow-up jobs.
+    /// The worker's pool.
     pub fn db(&self) -> &PgPool {
         &self.db
+    }
+
+    /// To enqueue follow-up jobs.
+    pub fn jobs(&self) -> crate::Jobs {
+        crate::Jobs::new(self.db.clone())
     }
 }
 
