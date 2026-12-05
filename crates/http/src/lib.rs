@@ -3,9 +3,11 @@
 //! See `docs/design.md`, section 7.
 
 pub mod extract;
+pub mod pagination;
 pub mod validate;
 
 pub use extract::{Json, Path, Query};
+pub use pagination::{CursorPage, CursorParams, OffsetPage, OffsetParams};
 pub use validate::{ValidatedJson, ValidatedQuery};
 
 /// Re-exported for `#[validate(...)]` helpers; the derive itself needs a

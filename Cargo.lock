@@ -947,11 +947,13 @@ name = "fw-http"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "base64 0.23.1",
  "fw-kernel",
  "serde",
  "serde_json",
  "tokio",
  "tower",
+ "utoipa",
  "validator",
 ]
 
