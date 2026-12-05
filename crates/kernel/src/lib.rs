@@ -14,6 +14,7 @@
 //! - [`server`]: HTTP server with graceful shutdown
 //! - [`shutdown`]: OS signal handling
 
+pub mod breaker;
 pub mod config;
 pub mod db;
 pub mod error;
