@@ -965,6 +965,10 @@ dependencies = [
 [[package]]
 name = "fw-jobs"
 version = "0.1.0"
+dependencies = [
+ "fw-kernel",
+ "sqlx",
+]
 
 [[package]]
 name = "fw-kernel"

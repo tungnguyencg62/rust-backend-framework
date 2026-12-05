@@ -9,3 +9,6 @@ rust-version.workspace = true
 workspace = true
 
 [dependencies]
+fw-kernel.workspace = true
+
+sqlx.workspace = true
