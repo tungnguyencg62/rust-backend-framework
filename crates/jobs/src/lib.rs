@@ -6,11 +6,13 @@ pub mod config;
 pub mod enqueue;
 pub mod handler;
 pub mod job;
+pub mod store;
 
 pub use config::JobsConfig;
 pub use enqueue::{Enqueue, EnqueueError, Enqueued, Jobs, enqueue, enqueue_with};
 pub use handler::{JobHandler, Registry, RegistryError};
 pub use job::{Job, JobContext, JobError, default_backoff};
+pub use store::JobStatus;
 
 /// Migrations of `fw.jobs` and `fw.cron_state`.
 pub static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("./migrations");
