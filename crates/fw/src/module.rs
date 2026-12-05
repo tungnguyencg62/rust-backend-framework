@@ -4,6 +4,7 @@ use axum::Router;
 use fw_auth::Auth;
 use fw_http::RateLimiter;
 use fw_kernel::KernelConfig;
+use fw_kernel::redis::RedisGuard;
 use fw_rbac::{Permission, Rbac};
 use redis::aio::ConnectionManager;
 use sqlx::PgPool;
@@ -16,6 +17,9 @@ pub struct Ctx {
     pub db: PgPool,
     /// Shared Redis connection; reconnects automatically, cheap to clone.
     pub redis: ConnectionManager,
+    /// Timeout and circuit breaker shared with the framework, for Redis calls
+    /// that have a fallback (e.g. a cache).
+    pub redis_guard: RedisGuard,
     /// Logout, ban and unban. Handlers get the current user with the
     /// [`AuthUser`](fw_auth::AuthUser) extractor instead.
     pub auth: Auth,

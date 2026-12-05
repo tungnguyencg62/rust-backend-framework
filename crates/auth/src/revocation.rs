@@ -8,12 +8,20 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use fw_kernel::BoxError;
-use redis::aio::ConnectionManager;
+use fw_kernel::redis::{GuardError, RedisGuard};
 use uuid::Uuid;
 
 #[derive(Debug, thiserror::Error)]
 #[error("revocation store unavailable")]
 pub struct RevocationError(#[source] pub BoxError);
+
+impl RevocationError {
+    /// True when Redis was not even called because its circuit breaker is
+    /// open. Callers log these at `debug` to avoid one warning per request.
+    pub fn is_breaker_open(&self) -> bool {
+        matches!(self.0.downcast_ref::<GuardError>(), Some(GuardError::Open))
+    }
+}
 
 #[async_trait]
 pub trait RevocationStore: Send + Sync + 'static {
@@ -26,14 +34,17 @@ pub trait RevocationStore: Send + Sync + 'static {
 }
 
 /// Keys: `fw:revoked:sid:<session_id>` and `fw:revoked:uid:<user_id>`.
+///
+/// Every call goes through the shared [`RedisGuard`] (timeout and circuit
+/// breaker).
 #[derive(Clone)]
 pub struct RedisRevocationStore {
-    conn: ConnectionManager,
+    guard: RedisGuard,
 }
 
 impl RedisRevocationStore {
-    pub fn new(conn: ConnectionManager) -> Self {
-        Self { conn }
+    pub fn new(guard: RedisGuard) -> Self {
+        Self { guard }
     }
 }
 
@@ -45,54 +56,68 @@ fn user_key(id: Uuid) -> String {
     format!("fw:revoked:uid:{id}")
 }
 
-fn store_error(e: redis::RedisError) -> RevocationError {
+fn store_error(e: GuardError) -> RevocationError {
     RevocationError(Box::new(e))
 }
 
 #[async_trait]
 impl RevocationStore for RedisRevocationStore {
+    /// Two single-key commands in one pipeline, so the keys may live on
+    /// different cluster slots.
     async fn is_revoked(&self, session_id: Uuid, user_id: Uuid) -> Result<bool, RevocationError> {
-        let count: i64 = redis::cmd("EXISTS")
-            .arg(session_key(session_id))
-            .arg(user_key(user_id))
-            .query_async(&mut self.conn.clone())
+        let (sid, uid) = (session_key(session_id), user_key(user_id));
+        let (a, b): (i64, i64) = self
+            .guard
+            .run(|mut conn| async move {
+                redis::pipe()
+                    .exists(sid)
+                    .exists(uid)
+                    .query_async(&mut conn)
+                    .await
+            })
             .await
             .map_err(store_error)?;
-        Ok(count > 0)
+        Ok(a + b > 0)
     }
 
     async fn revoke_session(&self, session_id: Uuid, ttl: Duration) -> Result<(), RevocationError> {
-        set_with_ttl(&mut self.conn.clone(), &session_key(session_id), ttl).await
+        self.set_with_ttl(session_key(session_id), ttl).await
     }
 
     async fn revoke_user(&self, user_id: Uuid, ttl: Duration) -> Result<(), RevocationError> {
-        set_with_ttl(&mut self.conn.clone(), &user_key(user_id), ttl).await
+        self.set_with_ttl(user_key(user_id), ttl).await
     }
 
     async fn clear_user(&self, user_id: Uuid) -> Result<(), RevocationError> {
-        let _: i64 = redis::cmd("DEL")
-            .arg(user_key(user_id))
-            .query_async(&mut self.conn.clone())
+        let key = user_key(user_id);
+        self.guard
+            .run(|mut conn| async move {
+                redis::cmd("DEL")
+                    .arg(key)
+                    .query_async::<i64>(&mut conn)
+                    .await
+            })
             .await
             .map_err(store_error)?;
         Ok(())
     }
 }
 
-async fn set_with_ttl(
-    conn: &mut ConnectionManager,
-    key: &str,
-    ttl: Duration,
-) -> Result<(), RevocationError> {
-    // Redis rejects EX 0; a revocation always lasts at least one second.
-    let secs = ttl.as_secs().max(1);
-    let _: () = redis::cmd("SET")
-        .arg(key)
-        .arg(1)
-        .arg("EX")
-        .arg(secs)
-        .query_async(conn)
-        .await
-        .map_err(store_error)?;
-    Ok(())
+impl RedisRevocationStore {
+    async fn set_with_ttl(&self, key: String, ttl: Duration) -> Result<(), RevocationError> {
+        // Redis rejects EX 0; a revocation always lasts at least one second.
+        let secs = ttl.as_secs().max(1);
+        self.guard
+            .run(|mut conn| async move {
+                redis::cmd("SET")
+                    .arg(key)
+                    .arg(1)
+                    .arg("EX")
+                    .arg(secs)
+                    .query_async::<()>(&mut conn)
+                    .await
+            })
+            .await
+            .map_err(store_error)
+    }
 }

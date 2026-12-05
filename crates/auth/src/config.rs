@@ -39,7 +39,9 @@ impl FromStr for FailMode {
 /// | `GOTRUE_URL` | required, e.g. `http://auth:9999` |
 /// | `GOTRUE_TIMEOUT_SECS` | `5` |
 /// | `AUTH_REVOCATION_FAIL_MODE` | `open` (`open` or `closed`) |
-/// | `AUTH_REVOCATION_TIMEOUT_MS` | `100` |
+///
+/// The revocation check uses the shared Redis guard: timeout
+/// `REDIS_GUARD_TIMEOUT_MS` and the Redis circuit breaker.
 #[derive(Debug, Clone)]
 pub struct AuthConfig {
     pub jwt_secret: Secret,
@@ -52,7 +54,6 @@ pub struct AuthConfig {
     pub gotrue_url: String,
     pub gotrue_timeout: Duration,
     pub revocation_fail_mode: FailMode,
-    pub revocation_timeout: Duration,
 }
 
 impl AuthConfig {
@@ -86,9 +87,6 @@ impl AuthConfig {
                 gotrue_url: gotrue_url.trim_end_matches('/').to_string(),
                 gotrue_timeout: env.secs("GOTRUE_TIMEOUT_SECS", 5),
                 revocation_fail_mode: env.or("AUTH_REVOCATION_FAIL_MODE", FailMode::Open),
-                revocation_timeout: Duration::from_millis(
-                    env.or("AUTH_REVOCATION_TIMEOUT_MS", 100),
-                ),
             }
         })
     }

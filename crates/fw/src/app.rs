@@ -8,7 +8,7 @@ use fw_auth::{Auth, AuthConfig, GoTrueClient, GoTrueError, RedisRevocationStore}
 use fw_http::{CorsOrigins, HttpConfig, RateLimiter};
 use fw_kernel::health::{self, HealthCheck, PostgresCheck};
 use fw_kernel::migrate::{MigrationError, MigrationSet};
-use fw_kernel::redis::{RedisCheck, RedisError};
+use fw_kernel::redis::{RedisCheck, RedisError, RedisGuard};
 use fw_kernel::{BoxError, ConfigError, KernelConfig, db, logging, request, server, shutdown};
 use fw_rbac::permission::{self, DeclarationError, FRAMEWORK_SOURCE};
 use fw_rbac::{ADMIN_ROLE, Permission, Rbac, RbacConfig, RbacError};
@@ -165,7 +165,9 @@ impl AppBuilder {
         let redis = fw_kernel::redis::connect(&config.redis)
             .await
             .map_err(Error::Redis)?;
-        let revocation = Arc::new(RedisRevocationStore::new(redis.clone()));
+        // One breaker for every Redis call that has a fallback.
+        let redis_guard = RedisGuard::new(redis.clone(), &config.redis);
+        let revocation = Arc::new(RedisRevocationStore::new(redis_guard.clone()));
         let auth = Auth::new(auth_config, revocation).map_err(Error::Auth)?;
         let rbac = Rbac::new(pool.clone(), redis.clone(), rbac_config);
         self.sync_permissions(&rbac).await?;
@@ -179,6 +181,7 @@ impl AppBuilder {
         let ctx = Ctx {
             db: pool.clone(),
             redis: redis.clone(),
+            redis_guard: redis_guard.clone(),
             auth: auth.clone(),
             rbac: rbac.clone(),
             rate_limiter: rate_limiter.clone(),

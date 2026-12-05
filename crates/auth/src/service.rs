@@ -10,7 +10,7 @@ use crate::claims::JwtVerifier;
 use crate::config::{AuthConfig, FailMode};
 use crate::error::AuthError;
 use crate::gotrue::GoTrueClient;
-use crate::revocation::{RevocationError, RevocationStore};
+use crate::revocation::RevocationStore;
 use crate::user::AuthUser;
 
 /// Cheap to clone; all clones share the same state.
@@ -51,31 +51,30 @@ impl Auth {
     /// Verifies `token` and checks that neither its session nor its user is
     /// revoked.
     ///
-    /// If the revocation store fails or does not answer within
-    /// `AUTH_REVOCATION_TIMEOUT_MS`, the result depends on
+    /// If the revocation store fails (timeout `REDIS_GUARD_TIMEOUT_MS`, or the
+    /// Redis circuit breaker is open), the result depends on
     /// `AUTH_REVOCATION_FAIL_MODE`.
     pub async fn authenticate(&self, token: &str) -> Result<AuthUser, AuthError> {
         let claims = self.inner.verifier.verify(token)?;
-        let check = self
+        let outcome = self
             .inner
             .revocation
-            .is_revoked(claims.session_id, claims.sub);
-
-        let outcome = match tokio::time::timeout(self.inner.config.revocation_timeout, check).await
-        {
-            Ok(result) => result,
-            Err(_) => Err(RevocationError("revocation check timed out".into())),
-        };
+            .is_revoked(claims.session_id, claims.sub)
+            .await;
 
         match outcome {
             Ok(false) => Ok(AuthUser::new(claims, token)),
             Ok(true) => Err(AuthError::Revoked),
             Err(e) => match self.inner.config.revocation_fail_mode {
                 FailMode::Open => {
-                    tracing::warn!(
-                        error = %e.0,
-                        "revocation check failed, fail-open: request allowed"
-                    );
+                    if e.is_breaker_open() {
+                        tracing::debug!("redis breaker open, fail-open: request allowed");
+                    } else {
+                        tracing::warn!(
+                            error = %e.0,
+                            "revocation check failed, fail-open: request allowed"
+                        );
+                    }
                     Ok(AuthUser::new(claims, token))
                 }
                 FailMode::Closed => Err(AuthError::Revocation(e)),
