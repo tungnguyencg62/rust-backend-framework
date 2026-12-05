@@ -11,4 +11,5 @@ workspace = true
 [dependencies]
 fw-kernel.workspace = true
 
+serde.workspace = true
 sqlx.workspace = true

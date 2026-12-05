@@ -967,6 +967,7 @@ name = "fw-jobs"
 version = "0.1.0"
 dependencies = [
  "fw-kernel",
+ "serde",
  "sqlx",
 ]
 
