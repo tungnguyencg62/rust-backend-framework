@@ -44,7 +44,7 @@ Trait `Module` cần nhắc tới kiểu của nhiều crate (`Permission` của
 
 ### Trait Module
 
-Mọi Business Module đăng ký với framework qua một trait. Module nhận `Ctx`, tự tạo state riêng và trả về `Router` đã gắn state. Không có một `AppState` chung chứa mọi thứ. Hiện `Ctx` có `db`, `redis`, `auth`, `rbac`, `config`, `shutdown`; các phase sau thêm jobs, realtime.
+Mọi Business Module đăng ký với framework qua một trait. Module nhận `Ctx`, tự tạo state riêng và trả về `Router` đã gắn state. Không có một `AppState` chung chứa mọi thứ. Hiện `Ctx` có `db`, `redis`, `auth`, `rbac`, `rate_limiter`, `config`, `shutdown`; các phase sau thêm jobs, realtime.
 
 Mọi method trừ `name` đều có mặc định. Phiên bản framework sau thêm method mới luôn kèm mặc định, nên module cũ vẫn biên dịch được. Bản hiện tại có `name`, `routes`, `migrations`, `permissions`, `openapi`; các method còn lại được thêm ở phase tương ứng.
 
@@ -208,8 +208,9 @@ app jobs retry <job_id>
 | `AUTH_REVOCATION_FAIL_MODE` | `open` (`open` hoặc `closed`) |
 | `AUTH_REVOCATION_TIMEOUT_MS` | `100` |
 
-### Ghi chú cho cấu hình GoTrue (Phase 7)
+### Ghi chú cho docker-compose (Phase 7)
 
+- Healthcheck của Postgres phải dùng TCP (`pg_isready -h 127.0.0.1`). Image Postgres chạy init script trên một server tạm chỉ nghe Unix socket rồi khởi động lại; healthcheck qua socket báo healthy quá sớm và app kết nối vào lúc server đang restart (đã gặp khi kiểm tra Phase 4).
 - GoTrue v2.197 trong compose hiện tại phát token có `role: ""`. Cần đặt `GOTRUE_JWT_DEFAULT_GROUP_NAME=authenticated` để có `role: authenticated` như Supabase. Framework không dựa vào claim này để phân quyền.
 
 ## 6. Authorization (RBAC)
@@ -311,7 +312,7 @@ principal.require(perms::CREATE)?;
 | `POST /v1/admin/users/{user_id}/ban` | `fw.users:ban` | body tùy chọn `{duration: "24h"}`, mặc định vĩnh viễn; tự ban mình: 409 `rbac.cannot_ban_self` |
 | `POST /v1/admin/users/{user_id}/unban` | `fw.users:ban` | |
 
-Đến Phase 4, các route này tự parse JSON body và UUID trong path để trả lỗi theo format chuẩn; Phase 4 sẽ chuyển sang extractor của `fw-http`.
+Các route này dùng extractor của `fw-http`.
 
 ### CLI
 
@@ -362,9 +363,12 @@ principal.require(perms::CREATE)?;
 | 404 | `not_found` | Không tìm thấy (cả route không tồn tại) |
 | 405 | `method_not_allowed` | Route có nhưng sai method |
 | 409 | `conflict` | Xung đột dữ liệu |
+| 413 | `payload_too_large` | Body quá lớn |
+| 415 | `unsupported_media_type` | Thiếu `Content-Type: application/json` |
 | 422 | `validation_failed` | Validate thất bại |
-| 429 | `rate_limited` | Vượt rate limit |
+| 429 | `rate_limited` | Vượt rate limit, kèm `Retry-After` |
 | 500 | `internal_error` | Lỗi server |
+| 503 | `request_timeout` | Xử lý quá `HTTP_REQUEST_TIMEOUT_SECS` |
 | 503 | `service_unavailable` | DB, Redis, GoTrue hoặc Centrifugo không sẵn sàng |
 
 Module định nghĩa mã nghiệp vụ có prefix là tên module, ví dụ `orders.invalid_transition`.
@@ -401,7 +405,20 @@ Dùng `thiserror` ở mọi tầng. Framework **không** phụ thuộc `anyhow`,
 
 ### Extractor trả lỗi JSON
 
-Extractor mặc định của Axum (`Json`, `Path`, `Query`) trả lỗi dạng text thuần, route không tồn tại trả 404 body rỗng. Framework cung cấp `Json`, `Path`, `Query` riêng và fallback route để **mọi** lỗi theo format trên. Dev import từ `fw_http` thay vì `axum`.
+Extractor mặc định của Axum (`Json`, `Path`, `Query`) trả lỗi dạng text thuần. Crate `fw-http` có `Json`, `Path`, `Query` cùng tên, cùng cách dùng, nhưng lỗi theo format chuẩn. Chúng có trong `fw::prelude`.
+
+| Vấn đề | Status | `code` |
+|---|---|---|
+| Thiếu `Content-Type: application/json` | 415 | `unsupported_media_type` |
+| Body lớn hơn `HTTP_BODY_LIMIT_BYTES` | 413 | `payload_too_large` |
+| JSON sai cú pháp, sai kiểu, thiếu field | 400 | `bad_request` |
+| Path không parse được (ví dụ không phải UUID) | 400 | `bad_request` |
+| Query string không parse được | 400 | `bad_request` |
+| Rule validation thất bại (`ValidatedJson`) | 422 | `validation_failed` |
+
+- JSON đúng cú pháp nhưng sai kiểu hay thiếu field là lỗi của client, nên trả 400 chứ không phải 422 như Axum. `validation_failed` chỉ dành cho rule nghiệp vụ, luôn kèm `details`.
+- `Option<Json<T>>`: `None` khi request không có header `Content-Type` (body tùy chọn); có header mà body sai thì vẫn 400.
+- Route không tồn tại trả 404 `not_found`, sai method trả 405 `method_not_allowed` (kernel).
 
 ### Quy ước
 
@@ -411,25 +428,122 @@ Extractor mặc định của Axum (`Json`, `Path`, `Query`) trả lỗi dạng 
 - Mọi API có prefix `/v1`.
 - ID của bảng mới dùng **UUID v7** (`DEFAULT uuidv7()`, có sẵn trong Postgres 18): tăng dần theo thời gian, index ít phân mảnh.
 
+### Validation
+
+Dùng crate `validator` (0.21, derive):
+
+```rust
+#[derive(Deserialize, Validate)]
+struct NewPost {
+    #[validate(length(min = 1, max = 200), custom(function = "not_blank"))]
+    title: String,
+    #[validate(email)]
+    contact: String,
+    #[validate(nested)]
+    items: Vec<Item>,
+}
+
+async fn create(ValidatedJson(body): ValidatedJson<NewPost>) -> AppResult<...> { ... }
+```
+
+- Lỗi trả 422 `validation_failed`, mỗi rule sai là một mục trong `details`, sắp theo tên field. Field lồng nhau dùng `.`, phần tử danh sách dùng `[i]`: `items[2].quantity`.
+- `code` của detail là tên rule (`length`, `range`, `email`...) hoặc code của custom validator. `message` lấy từ `message = "..."` của rule, không có thì framework sinh câu tiếng Anh (`length must be between 1 and 200`).
+- `ValidatedQuery<T>` làm tương tự cho query string. `fw::http::validate::validate(&value)` dùng khi cần validate thủ công.
+- Macro derive gọi tới `::validator`, nên module dùng `#[derive(Validate)]` phải tự thêm `validator` vào `Cargo.toml` (cùng phiên bản với framework).
+
 ### Pagination
 
-Có cả hai kiểu:
+Có cả hai kiểu, trong `fw-http`:
 
 ```
 Cursor:  GET /v1/posts?limit=20&cursor=eyJ...
-         → { "items": [...], "next_cursor": "eyJ..." }        // null khi hết
+         → { "items": [...], "next_cursor": "eyJ..." }        // null ở trang cuối
 
 Offset:  GET /v1/posts?page=2&per_page=20
          → { "items": [...], "page": 2, "per_page": 20, "total": 153 }
 ```
 
-- Cursor: nhanh, ổn định khi dữ liệu thay đổi. Dùng cho feed, lịch sử.
-- Offset: có số trang và tổng số. Dùng cho bảng quản trị. Chậm khi offset lớn.
+```rust
+async fn list(Query(p): Query<CursorParams>, ...) -> AppResult<Json<CursorPage<Post>>> {
+    let after: Option<Uuid> = p.decode()?;                  // cursor lạ → 400 "invalid cursor"
+    let rows = sqlx::query_as("... WHERE ($1::uuid IS NULL OR id < $1) ORDER BY id DESC LIMIT $2")
+        .bind(after).bind(p.fetch_limit())                    // lấy dư 1 dòng để biết còn trang sau
+        .fetch_all(&db).await?;
+    Ok(Json(CursorPage::new(rows, &p, |post| post.id)))
+}
+```
 
-### HTTP utilities khác
+- `limit` và `per_page` mặc định 20, bị kẹp vào khoảng 1 đến 100 (không báo lỗi). `page` nhỏ hơn 1 coi như 1.
+- Cursor là base64 URL-safe của JSON vị trí, mờ với client. Mọi kiểu `Serialize` dùng được làm vị trí, ví dụ `(created_at, id)`.
+- Với id UUID v7 (tăng theo thời gian), `ORDER BY id DESC` và cursor là id là đủ cho "mới nhất trước", không cần cột thời gian riêng.
+- Cursor không cần ký: sửa cursor chỉ đưa client tới một vị trí khác mà họ vốn đã xem được.
+- Cursor: nhanh, ổn định khi dữ liệu thêm liên tục, dùng cho feed và lịch sử. Offset: có số trang và tổng số, dùng cho bảng quản trị; chậm khi offset lớn, tốn thêm một câu `COUNT`.
+- Có `IntoParams`/`ToSchema` cho OpenAPI: `params(CursorParams)`, `body = CursorPage<Post>`.
 
-- `ValidatedJson<T>`: deserialize và validate bằng crate `validator`, lỗi trả 422.
-- CORS, rate limit: cấu hình qua config.
+### Giới hạn request
+
+- **Body**: `HTTP_BODY_LIMIT_BYTES` (mặc định 2 MiB), áp dụng cho mọi extractor đọc body. Vượt quá: 413.
+- **Thời gian xử lý**: `HTTP_REQUEST_TIMEOUT_SECS` (mặc định 30, `0` để tắt). Quá hạn: 503 `request_timeout`. Future của handler bị hủy, transaction đang mở bị rollback.
+
+### CORS
+
+- `CORS_ALLOWED_ORIGINS`: rỗng (mặc định) thì không gửi header CORS, trình duyệt chỉ cho gọi cùng origin. Danh sách cách nhau bằng dấu phẩy (`http://localhost:5173,https://app.example.com`), hoặc `*`.
+- Mỗi origin phải dạng `scheme://host[:port]`, không có path hay `/` ở cuối; sai thì app dừng lúc khởi động.
+- Không cho phép credentials (cookie): API dùng bearer token.
+- Method: GET, POST, PUT, PATCH, DELETE. Header: `authorization`, `content-type`, `x-request-id`, `idempotency-key`. Expose: `x-request-id`, `retry-after`. Preflight cache `CORS_MAX_AGE_SECS` (600).
+- CORS là layer ngoài cùng (trong request context), nên mọi câu trả lời, kể cả 404, 413, 429, đều có header CORS. Nếu không, trình duyệt giấu body lỗi khỏi frontend.
+
+### IP client và reverse proxy
+
+- `TRUSTED_PROXY_HOPS` = số proxy đứng trước app (mặc định 0). IP client là mục thứ N tính từ bên phải của `X-Forwarded-For`, kể cả TCP peer; dừng sớm nếu thiếu mục hoặc mục không phải IP.
+- `0`: dùng TCP peer, bỏ qua header. Đặt quá cao thì client giả được IP; quá thấp thì mọi client chung IP của proxy.
+- Extractor `ClientIp` cho handler. Server chạy với `ConnectInfo<SocketAddr>` để có TCP peer.
+
+### Rate limit
+
+Đếm trong Redis, dùng chung giữa mọi instance. Cửa sổ cố định theo key, bắt đầu từ request đầu tiên (Lua `INCR` + `PEXPIRE`); sát ranh giới cửa sổ client có thể gửi tới gấp đôi giới hạn.
+
+| Cách dùng | Khóa | Cấu hình |
+|---|---|---|
+| Toàn cục | IP client | `RATE_LIMIT_PER_MINUTE` (mặc định `0` = tắt); không áp dụng cho `/health`, `/ready` |
+| Theo nhóm route | IP client | `RateLimit::per_minute("contact.send", 5).apply(router)` |
+| Trong handler | tùy ý, ví dụ user id | `ctx.rate_limiter.check("posts.create", user.id(), 10, Duration::from_secs(60)).await?` |
+
+- Vượt giới hạn: 429 `rate_limited`, header `Retry-After` (giây, tối thiểu 1).
+- Key Redis: `fw:rl:<bucket>:<key>`.
+- Redis lỗi hoặc chậm hơn `RATE_LIMIT_TIMEOUT_MS` (100): cho request đi qua, log `warn`. Rate limit không bao giờ làm sập API.
+- Giới hạn toàn cục mặc định tắt vì sau proxy chưa cấu hình `TRUSTED_PROXY_HOPS`, mọi client chung một IP và cả API sẽ bị chặn cùng lúc. Bật khi đã đặt đúng số proxy.
+- Giới hạn toàn cục chỉ theo IP, không theo user: middleware chạy trước khi token được xác minh, và đếm theo `sub` chưa xác minh cho phép kẻ khác đốt hạn mức của nạn nhân.
+
+### Thứ tự middleware
+
+Từ ngoài vào trong:
+
+```
+request_context (request id, span, access log)
+  CatchPanic
+    CORS
+      TrustedProxies, RateLimiter (extensions)
+        rate limit toàn cục
+          timeout
+            body limit
+              Extension(Auth), Extension(Rbac)
+                router + fallback 404/405
+                  route_layer của module (RateLimit)
+                    handler
+```
+
+### Biến môi trường của HTTP
+
+| Biến | Mặc định |
+|---|---|
+| `HTTP_BODY_LIMIT_BYTES` | `2097152` (2 MiB) |
+| `HTTP_REQUEST_TIMEOUT_SECS` | `30`, `0` để tắt |
+| `CORS_ALLOWED_ORIGINS` | rỗng (không CORS); danh sách origin hoặc `*` |
+| `CORS_MAX_AGE_SECS` | `600` |
+| `RATE_LIMIT_PER_MINUTE` | `0` (tắt) |
+| `RATE_LIMIT_TIMEOUT_MS` | `100` |
+| `TRUSTED_PROXY_HOPS` | `0` |
 
 ## 8. Background Jobs
 
