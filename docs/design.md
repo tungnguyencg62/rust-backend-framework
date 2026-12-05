@@ -44,9 +44,9 @@ Trait `Module` cần nhắc tới kiểu của nhiều crate (`Permission` của
 
 ### Trait Module
 
-Mọi Business Module đăng ký với framework qua một trait. Module nhận `Ctx`, tự tạo state riêng và trả về `Router` đã gắn state. Không có một `AppState` chung chứa mọi thứ. Hiện `Ctx` có `db`, `redis`, `redis_guard`, `auth`, `rbac`, `rate_limiter`, `config`, `shutdown`; các phase sau thêm jobs, realtime.
+Mọi Business Module đăng ký với framework qua một trait. Module nhận `Ctx`, tự tạo state riêng và trả về `Router` đã gắn state. Không có một `AppState` chung chứa mọi thứ. Hiện `Ctx` có `db`, `redis`, `redis_guard`, `auth`, `rbac`, `rate_limiter`, `jobs`, `config`, `shutdown`; Phase 6 thêm realtime.
 
-Mọi method trừ `name` đều có mặc định. Phiên bản framework sau thêm method mới luôn kèm mặc định, nên module cũ vẫn biên dịch được. Bản hiện tại có `name`, `routes`, `migrations`, `permissions`, `openapi`; các method còn lại được thêm ở phase tương ứng.
+Mọi method trừ `name` đều có mặc định. Phiên bản framework sau thêm method mới luôn kèm mặc định, nên module cũ vẫn biên dịch được. Bản hiện tại có `name`, `routes`, `migrations`, `permissions`, `jobs`, `schedules`, `openapi`; `channel_policies` được thêm ở Phase 6.
 
 ```rust
 trait Module: Send + Sync + 'static {
@@ -56,9 +56,9 @@ trait Module: Send + Sync + 'static {
     fn permissions(&self) -> &'static [Permission] { &[] }
     #[cfg(feature = "openapi")]
     fn openapi(&self) -> Option<utoipa::openapi::OpenApi> { None }
-    // Phase sau:
-    fn jobs(&self, ctx: &Ctx) -> Vec<JobHandler> { vec![] }
+    fn jobs(&self, ctx: &Ctx) -> Vec<JobHandler> { vec![] }   // ctx dùng pool của worker
     fn schedules(&self) -> Vec<Schedule> { vec![] }
+    // Phase 6:
     fn channel_policies(&self) -> Vec<ChannelPolicy> { vec![] }
 }
 ```
@@ -176,7 +176,7 @@ Postgres server
 
 ### CLI
 
-Một binary duy nhất. Không có subcommand thì là `serve`. Hiện có `serve`, `migrate`, `create-admin`, `grant-role`, `revoke-role`; các lệnh còn lại được thêm ở phase tương ứng.
+Một binary duy nhất. Không có subcommand thì là `serve`. Có đủ các lệnh dưới đây.
 
 ```
 app serve                 # API + worker (mặc định)
