@@ -63,15 +63,28 @@ pub fn current_request_id() -> Option<String> {
     CURRENT.try_with(|id| id.0.to_string()).ok()
 }
 
-/// Adds the JSON fallbacks and the request middleware to a fully merged router.
+/// JSON answers for unknown routes (404) and wrong methods (405).
 ///
-/// Must be called last, after every route has been added.
-pub fn wrap(router: Router) -> Router {
+/// Call it once every route has been merged and **before** adding layers, so
+/// the layers (CORS, rate limit...) also apply to these answers.
+pub fn fallbacks(router: Router) -> Router {
     router
         .fallback(route_not_found)
         .method_not_allowed_fallback(method_not_allowed)
+}
+
+/// Panic handling and the request context (request id, span, access log).
+///
+/// Must be the outermost layers, added last.
+pub fn context(router: Router) -> Router {
+    router
         .layer(CatchPanicLayer::custom(panic_response))
         .layer(middleware::from_fn(request_context))
+}
+
+/// [`fallbacks`] then [`context`], for routers without other layers.
+pub fn wrap(router: Router) -> Router {
+    context(fallbacks(router))
 }
 
 async fn request_context(mut req: Request, next: Next) -> Response {

@@ -21,7 +21,9 @@ pub async fn serve(
     tracing::info!(addr = %listener.local_addr()?, "http server listening");
 
     let signal = shutdown.clone();
-    let server = axum::serve(listener, router)
+    // ConnectInfo<SocketAddr> gives handlers and middleware the peer address.
+    let service = router.into_make_service_with_connect_info::<SocketAddr>();
+    let server = axum::serve(listener, service)
         .with_graceful_shutdown(async move { signal.cancelled().await })
         .into_future();
     let mut server = std::pin::pin!(server);
