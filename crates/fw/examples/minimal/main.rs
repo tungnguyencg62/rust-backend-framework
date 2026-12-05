@@ -1,5 +1,6 @@
 //! Smallest application using the framework: one module with migrations,
-//! permissions, public and authenticated routes, and an OpenAPI description.
+//! permissions, validation, both kinds of pagination, rate limits, public and
+//! authenticated routes, and an OpenAPI description.
 //!
 //! ```sh
 //! DATABASE_URL=postgres://... REDIS_URL=redis://... JWT_SECRET=... GOTRUE_URL=http://127.0.0.1:9999 \
@@ -7,17 +8,20 @@
 //! ```
 
 use std::process::ExitCode;
+use std::time::Duration;
 
-use fw::axum::extract::{Path, State};
+use fw::axum::Router;
+use fw::axum::extract::State;
 use fw::axum::http::StatusCode;
 use fw::axum::routing::get;
-use fw::axum::{Json, Router};
+use fw::http::RateLimiter;
 use fw::kernel::error::ErrorBody;
 use fw::prelude::*;
 use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
 use utoipa::{OpenApi, ToSchema};
 use uuid::Uuid;
+use validator::{Validate, ValidationError};
 
 static MIGRATOR: Migrator = sqlx::migrate!("examples/minimal/migrations");
 
@@ -44,10 +48,22 @@ impl Module for GreetingsModule {
     }
 
     fn routes(&self, ctx: &Ctx) -> Router {
-        Router::new()
-            .route("/v1/greetings", get(list).post(create))
-            .route("/v1/greetings/{id}", get(get_one).delete(delete_one))
-            .with_state(GreetingsState { db: ctx.db.clone() })
+        let state = GreetingsState {
+            db: ctx.db.clone(),
+            limiter: ctx.rate_limiter.clone(),
+        };
+        // Public reads: at most 120 requests per minute per client IP.
+        let reads = Router::new()
+            .route("/v1/greetings", get(list))
+            .route("/v1/greetings/by-page", get(list_by_page))
+            .route("/v1/greetings/{id}", get(get_one));
+        let reads = RateLimit::per_minute("greetings.read", 120).apply(reads);
+
+        let writes = Router::new()
+            .route("/v1/greetings", fw::axum::routing::post(create))
+            .route("/v1/greetings/{id}", fw::axum::routing::delete(delete_one));
+
+        reads.merge(writes).with_state(state)
     }
 
     fn migrations(&self) -> Option<&'static Migrator> {
@@ -65,7 +81,7 @@ impl Module for GreetingsModule {
 
 #[derive(OpenApi)]
 #[openapi(
-    paths(list, create, get_one, delete_one),
+    paths(list, list_by_page, create, get_one, delete_one),
     components(schemas(Greeting, NewGreeting))
 )]
 struct ApiDoc;
@@ -73,6 +89,7 @@ struct ApiDoc;
 #[derive(Clone)]
 struct GreetingsState {
     db: PgPool,
+    limiter: RateLimiter,
 }
 
 #[derive(Serialize, sqlx::FromRow, ToSchema)]
@@ -85,38 +102,94 @@ struct Greeting {
     mine: bool,
 }
 
-#[derive(Deserialize, ToSchema)]
+#[derive(Deserialize, ToSchema, Validate)]
 struct NewGreeting {
+    /// 1 to 200 characters, not only spaces.
+    #[validate(length(min = 1, max = 200), custom(function = "not_blank"))]
     text: String,
 }
 
-/// Public route. A token is optional; when present it must be valid.
+fn not_blank(value: &str) -> Result<(), ValidationError> {
+    if value.trim().is_empty() {
+        return Err(ValidationError::new("blank").with_message("must not be blank".into()));
+    }
+    Ok(())
+}
+
+fn mark_mine(rows: &mut [Greeting], user: Option<&AuthUser>) {
+    if let Some(user) = user {
+        for row in rows {
+            row.mine = row.author_id == Some(user.id());
+        }
+    }
+}
+
+/// Newest first, cursor pagination. A token is optional; when present it must be valid.
 #[utoipa::path(
     get,
     path = "/v1/greetings",
+    params(CursorParams),
     security((), ("bearer_auth" = [])),
     responses(
-        (status = 200, body = [Greeting]),
+        (status = 200, body = CursorPage<Greeting>),
+        (status = 400, description = "invalid cursor", body = ErrorBody),
         (status = 401, body = ErrorBody),
+        (status = 429, body = ErrorBody),
     )
 )]
 async fn list(
     State(s): State<GreetingsState>,
     user: Option<AuthUser>,
-) -> AppResult<Json<Vec<Greeting>>> {
-    let mut rows: Vec<Greeting> =
-        sqlx::query_as("SELECT id, text, author_id FROM example_greetings ORDER BY id")
-            .fetch_all(&s.db)
-            .await?;
-    if let Some(user) = user {
-        for row in &mut rows {
-            row.mine = row.author_id == Some(user.id());
-        }
-    }
-    Ok(Json(rows))
+    Query(page): Query<CursorParams>,
+) -> AppResult<Json<CursorPage<Greeting>>> {
+    // UUID v7 ids grow with time: the id is both sort key and cursor.
+    let after: Option<Uuid> = page.decode()?;
+    let mut rows: Vec<Greeting> = sqlx::query_as(
+        "SELECT id, text, author_id FROM example_greetings
+         WHERE ($1::uuid IS NULL OR id < $1)
+         ORDER BY id DESC LIMIT $2",
+    )
+    .bind(after)
+    .bind(page.fetch_limit())
+    .fetch_all(&s.db)
+    .await?;
+    mark_mine(&mut rows, user.as_ref());
+    Ok(Json(CursorPage::new(rows, &page, |g| g.id)))
 }
 
-/// Requires `greetings:create`.
+/// Newest first, page numbers and total count.
+#[utoipa::path(
+    get,
+    path = "/v1/greetings/by-page",
+    params(OffsetParams),
+    security((), ("bearer_auth" = [])),
+    responses(
+        (status = 200, body = OffsetPage<Greeting>),
+        (status = 401, body = ErrorBody),
+        (status = 429, body = ErrorBody),
+    )
+)]
+async fn list_by_page(
+    State(s): State<GreetingsState>,
+    user: Option<AuthUser>,
+    Query(page): Query<OffsetParams>,
+) -> AppResult<Json<OffsetPage<Greeting>>> {
+    let total: i64 = sqlx::query_scalar("SELECT count(*) FROM example_greetings")
+        .fetch_one(&s.db)
+        .await?;
+    let mut rows: Vec<Greeting> = sqlx::query_as(
+        "SELECT id, text, author_id FROM example_greetings
+         ORDER BY id DESC LIMIT $1 OFFSET $2",
+    )
+    .bind(page.limit())
+    .bind(page.offset())
+    .fetch_all(&s.db)
+    .await?;
+    mark_mine(&mut rows, user.as_ref());
+    Ok(Json(OffsetPage::new(rows, &page, total)))
+}
+
+/// Requires `greetings:create`. At most 10 per minute per user.
 #[utoipa::path(
     post,
     path = "/v1/greetings",
@@ -127,22 +200,24 @@ async fn list(
         (status = 401, body = ErrorBody),
         (status = 403, body = ErrorBody),
         (status = 422, body = ErrorBody),
+        (status = 429, body = ErrorBody),
     )
 )]
 async fn create(
     State(s): State<GreetingsState>,
     principal: Principal,
-    Json(body): Json<NewGreeting>,
+    ValidatedJson(body): ValidatedJson<NewGreeting>,
 ) -> AppResult<(StatusCode, Json<Greeting>)> {
     principal.require(perms::CREATE)?;
+    s.limiter
+        .check(
+            "greetings.create",
+            principal.user_id(),
+            10,
+            Duration::from_secs(60),
+        )
+        .await?;
     let text = body.text.trim();
-    if text.is_empty() || text.len() > 200 {
-        return Err(AppError::validation(vec![FieldError {
-            field: "text".into(),
-            code: "length".into(),
-            message: "must be 1 to 200 characters".into(),
-        }]));
-    }
     let mut row: Greeting = sqlx::query_as(
         "INSERT INTO example_greetings (text, author_id) VALUES ($1, $2)
          RETURNING id, text, author_id",

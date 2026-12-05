@@ -41,6 +41,7 @@ utoipa-swagger-ui = { workspace = true, optional = true }
 [dev-dependencies]
 serde.workspace = true
 utoipa.workspace = true
+validator.workspace = true
 
 [[example]]
 name = "minimal"
