@@ -44,7 +44,7 @@ Trait `Module` cần nhắc tới kiểu của nhiều crate (`Permission` của
 
 ### Trait Module
 
-Mọi Business Module đăng ký với framework qua một trait. Module nhận `Ctx`, tự tạo state riêng và trả về `Router` đã gắn state. Không có một `AppState` chung chứa mọi thứ. Hiện `Ctx` có `db`, `redis`, `auth`, `rbac`, `rate_limiter`, `config`, `shutdown`; các phase sau thêm jobs, realtime.
+Mọi Business Module đăng ký với framework qua một trait. Module nhận `Ctx`, tự tạo state riêng và trả về `Router` đã gắn state. Không có một `AppState` chung chứa mọi thứ. Hiện `Ctx` có `db`, `redis`, `redis_guard`, `auth`, `rbac`, `rate_limiter`, `config`, `shutdown`; các phase sau thêm jobs, realtime.
 
 Mọi method trừ `name` đều có mặc định. Phiên bản framework sau thêm method mới luôn kèm mặc định, nên module cũ vẫn biên dịch được. Bản hiện tại có `name`, `routes`, `migrations`, `permissions`, `openapi`; các method còn lại được thêm ở phase tương ứng.
 
@@ -134,7 +134,45 @@ Postgres server
 | `DB_MAX_CONNECTIONS` | `10` |
 | `DB_ACQUIRE_TIMEOUT_SECS` | `5` |
 | `DB_MIGRATE_ON_START` | `true` |
+| `REDIS_URL` | bắt buộc |
+| `REDIS_TIMEOUT_MS` | `2000`: kết nối, và giới hạn trên của mọi lệnh |
+| `REDIS_GUARD_TIMEOUT_MS` | `50`: lệnh đi qua `RedisGuard` |
+| `REDIS_BREAKER_FAILURES` | `5` |
+| `REDIS_BREAKER_COOLDOWN_SECS` | `5` |
 | `DOCS_ENABLED` | `true` khi development, `false` khi production (chỉ có khi bật feature `openapi`) |
+
+### Redis
+
+**Mô hình hỗ trợ:** một endpoint Redis, chạy đơn hoặc là dịch vụ managed ở chế độ không cluster (ElastiCache, Upstash...). Sentinel và Redis Cluster chưa hỗ trợ: framework dùng `ConnectionManager`, loại kết nối chỉ làm việc với một node. Dữ liệu framework lưu trong Redis là các key ngắn hạn, một node thường dư sức.
+
+Để sau này chuyển sang Cluster chỉ cần đổi loại kết nối, mọi key và script tuân theo quy tắc của Cluster:
+- Script chỉ đụng tới key được truyền qua `KEYS`, và mỗi script chỉ dùng **một** key.
+- Lệnh đụng tới nhiều key (kiểm tra revocation, cache quyền) được tách thành nhiều lệnh một key, không dùng `EXISTS k1 k2` hay script nhiều key.
+
+**`RedisGuard`: timeout chung và circuit breaker.** Mọi lệnh Redis có phương án dự phòng (kiểm tra revocation, cache quyền, rate limit) đi qua một guard dùng chung, có trong `Ctx.redis_guard`.
+
+```
+  Closed ──5 lỗi liên tiếp──▶ Open ──sau 5 giây──▶ HalfOpen (cho 1 lệnh thử)
+    ▲                           ▲                      │
+    └──── lệnh thử thành công ──┼──────────────────────┤
+                                └── lệnh thử thất bại ─┘
+```
+
+- **Closed**: lệnh đi tới Redis với timeout `REDIS_GUARD_TIMEOUT_MS` (50 ms). Một lần thành công đặt lại bộ đếm lỗi.
+- **Open**: trả `GuardError::Open` ngay, không gọi Redis. Mỗi thành phần áp dụng phương án dự phòng của nó: revocation theo `AUTH_REVOCATION_FAIL_MODE`, cache quyền đọc DB, rate limit cho qua.
+- **HalfOpen**: đúng một lệnh được thử; thành công thì đóng breaker, thất bại thì mở lại thêm một chu kỳ.
+- Chỉ lỗi hạ tầng (timeout, I/O, kết nối bị từ chối hoặc đứt) mới tính là lỗi. Lỗi lệnh như `WRONGTYPE` được trả về nhưng không mở breaker.
+- Breaker dùng chung cho ba thành phần, nên khi một thành phần phát hiện Redis treo thì hai thành phần kia cũng bỏ qua Redis ngay. Log `warn` chỉ khi breaker đổi trạng thái; trong lúc mở, các thành phần log ở mức `debug` để không sinh một dòng cảnh báo cho mỗi request.
+- `/ready` và lệnh CLI gọi Redis trực tiếp, không qua breaker, để báo đúng tình trạng.
+
+**Vì sao chọn các ngưỡng mặc định:**
+- **Timeout 50 ms**: Redis trong cùng mạng thường trả lời dưới 5 ms, nên 50 ms vẫn dư gấp 10 lần mà một request không bị chậm thêm quá nhiều.
+- **5 lỗi liên tiếp**: một request đi qua tới 3 lệnh Redis (rate limit, revocation, cache quyền). Với ngưỡng 3, chỉ một request gặp trục trặc thoáng qua đã đủ mở breaker, kéo theo 5 giây fail-open cho revocation. Ngưỡng 5 cần ít nhất 2 request lỗi liên tiếp, trong khi lúc Redis treo thật vẫn mở breaker sau 2 request.
+- **Chờ 5 giây**: mỗi lần thử chỉ tốn một lệnh và tối đa 50 ms, nên thử thường xuyên không tốn gì; khi Redis sống lại, hệ thống trở về bình thường trong tối đa 5 giây.
+
+**Hệ quả cần biết:**
+- Khi breaker mở, mọi lần kiểm tra quyền đều đọc DB, nên tải DB tăng.
+- Với `AUTH_REVOCATION_FAIL_MODE=closed`, khi breaker mở mọi request có token nhận 503 ngay, kể cả sau một sự cố ngắn (tối đa một chu kỳ 5 giây).
 
 ### CLI
 
@@ -156,7 +194,7 @@ app jobs retry <job_id>
 
 - GoTrue lo đăng ký, đăng nhập, refresh token. Client gọi thẳng GoTrue cho các việc này, framework không làm proxy.
 - JWT ký **HS256** bằng shared secret `JWT_SECRET`, sống 300 giây (`GOTRUE_JWT_EXP`).
-- **Redis là bắt buộc** (`REDIS_URL`). Kernel giữ một `ConnectionManager` dùng chung, có trong `Ctx.redis`, và `/ready` kiểm tra Redis.
+- **Redis là bắt buộc** (`REDIS_URL`). Kernel giữ một `ConnectionManager` dùng chung, có trong `Ctx.redis`, và `/ready` kiểm tra Redis. Kiểm tra revocation đi qua `RedisGuard` (mục 4).
 
 ### Xác minh token (`JwtVerifier`)
 
@@ -188,7 +226,7 @@ app jobs retry <job_id>
 
 ### Khi Redis lỗi
 
-- Kiểm tra thu hồi có timeout `AUTH_REVOCATION_TIMEOUT_MS` (mặc định 100 ms).
+- Kiểm tra thu hồi đi qua `RedisGuard`: timeout `REDIS_GUARD_TIMEOUT_MS` (50 ms) và circuit breaker (mục 4). Hai key được kiểm tra bằng hai lệnh `EXISTS` trong một pipeline.
 - `AUTH_REVOCATION_FAIL_MODE=open` (mặc định): cho request đi qua, log `warn`. Token bị thu hồi dùng được tối đa đến khi hết hạn.
 - `AUTH_REVOCATION_FAIL_MODE=closed`: trả 503 `service_unavailable`.
 - Logout và ban khi Redis lỗi luôn trả 503, không bao giờ báo thành công giả.
@@ -206,7 +244,6 @@ app jobs retry <job_id>
 | `GOTRUE_URL` | bắt buộc, ví dụ `http://auth:9999` trong Docker, `http://127.0.0.1:9999` khi chạy ngoài |
 | `GOTRUE_TIMEOUT_SECS` | `5` |
 | `AUTH_REVOCATION_FAIL_MODE` | `open` (`open` hoặc `closed`) |
-| `AUTH_REVOCATION_TIMEOUT_MS` | `100` |
 
 ### Ghi chú cho docker-compose (Phase 7)
 
@@ -257,11 +294,10 @@ fw.user_roles       (user_id UUID, role_name → fw.roles, created_at)          
 ### Cache quyền
 
 - Quyền hiệu lực của user (role, superuser, danh sách permission) được cache trong Redis, key `fw:rbac:access:<epoch>:<user_id>`, TTL `RBAC_CACHE_TTL_SECS` (mặc định 60, `0` để tắt).
-- **Vô hiệu hóa bằng epoch**: mọi thay đổi (quyền của role, gán/gỡ role, xóa role, permission mới lúc khởi động) tăng `fw:rbac:epoch` **sau khi** commit DB. Mọi mục cache cũ không còn được đọc. Đọc epoch và mục cache trong một lần gọi Redis (Lua script).
+- **Vô hiệu hóa bằng epoch**: mọi thay đổi (quyền của role, gán/gỡ role, xóa role, permission mới lúc khởi động) tăng `fw:rbac:epoch` **sau khi** commit DB. Mọi mục cache cũ không còn được đọc. Đọc epoch và mục cache bằng hai lệnh `GET` riêng (không dùng script), nên hai key có thể nằm ở hai slot khác nhau của Cluster.
 - Không có race: request đọc epoch **trước** khi đọc DB. Nếu thay đổi commit ở giữa, kết quả cũ được ghi dưới epoch cũ, không ai đọc nữa.
-- Redis lỗi hoặc chậm hơn `RBAC_CACHE_TIMEOUT_MS` (mặc định 100 ms): đọc thẳng DB, log `warn`. Lỗi cache không bao giờ từ chối quyền.
-- Không tăng được epoch (Redis lỗi lúc admin đổi quyền): log `warn`, thay đổi có hiệu lực khi cache hết hạn (tối đa TTL).
-- Script dùng tên key động, chỉ hỗ trợ Redis đơn (không Redis Cluster).
+- Mọi lệnh đi qua `RedisGuard`. Redis lỗi, chậm hơn 50 ms hoặc breaker đang mở: đọc thẳng DB. Lỗi cache không bao giờ từ chối quyền.
+- Không tăng được epoch (Redis lỗi lúc admin đổi quyền): instance đó ghi nhớ, **bỏ qua cache** cho tới khi tăng lại được, và thử tăng ở mỗi lần kiểm tra quyền sau đó. Nhờ vậy mục cache cũ không được dùng lại khi Redis sống lại. Instance khác không biết lần tăng bị lỡ, nên có thể dùng mục cache cũ tối đa tới khi hết TTL.
 
 ### Kiểm tra trong handler
 
@@ -325,7 +361,6 @@ Các route này dùng extractor của `fw-http`.
 | Biến | Mặc định |
 |---|---|
 | `RBAC_CACHE_TTL_SECS` | `60`, `0` để tắt cache |
-| `RBAC_CACHE_TIMEOUT_MS` | `100` |
 
 ## 7. REST API
 
@@ -501,17 +536,31 @@ async fn list(Query(p): Query<CursorParams>, ...) -> AppResult<Json<CursorPage<P
 
 ### Rate limit
 
-Đếm trong Redis, dùng chung giữa mọi instance. Cửa sổ cố định theo key, bắt đầu từ request đầu tiên (Lua `INCR` + `PEXPIRE`); sát ranh giới cửa sổ client có thể gửi tới gấp đôi giới hạn.
+Đếm trong Redis, dùng chung giữa mọi instance. Có hai thuật toán, chọn qua `Quota`:
+
+| | Sliding Window Counter (mặc định) | Token Bucket (GCRA) |
+|---|---|---|
+| Khai báo | `Quota::per_minute(60)` | `Quota::per_minute(60).burst(10)` |
+| Ý nghĩa | Tối đa khoảng 60 request trong 60 giây gần nhất | Gửi dồn tối đa 10, sau đó trung bình 1 request/giây |
+| Cách tính | `trước × phần còn lại của cửa sổ trước + hiện tại ≤ giới hạn` | Lưu thời điểm dự kiến của request kế tiếp (TAT) |
+| Dữ liệu | 1 hash: chỉ số cửa sổ, số đếm hiện tại, số đếm trước | 1 số |
+| Phù hợp | Giới hạn kiểu "N lần mỗi phút" cho người dùng | API cho máy gọi, cần lưu lượng đều nhưng cho phép dồn ngắn |
+
+- Fixed Window cũ đã bị bỏ: sát ranh giới cửa sổ nó cho phép gấp đôi giới hạn, và không có ưu điểm nào so với Sliding Window.
+- Sliding Window là ước lượng, giả định request của cửa sổ trước phân bố đều; lưu lượng thật có thể lệch nhẹ so với giới hạn. Request bị từ chối không được đếm.
+- `Retry-After` được tính tới lúc request kế tiếp được phép. Với Sliding Window, nếu cửa sổ hiện tại đã đầy, thời gian chờ có thể dài hơn một cửa sổ (số đếm hiện tại còn tính vào cửa sổ sau).
+- Thời gian lấy từ lệnh `TIME` của Redis trong script, nên các instance lệch đồng hồ vẫn tính giống nhau. Mỗi script chỉ dùng một key qua `KEYS`.
 
 | Cách dùng | Khóa | Cấu hình |
 |---|---|---|
 | Toàn cục | IP client | `RATE_LIMIT_PER_MINUTE` (mặc định `0` = tắt); không áp dụng cho `/health`, `/ready` |
 | Theo nhóm route | IP client | `RateLimit::per_minute("contact.send", 5).apply(router)` |
-| Trong handler | tùy ý, ví dụ user id | `ctx.rate_limiter.check("posts.create", user.id(), 10, Duration::from_secs(60)).await?` |
+| Trong handler | tùy ý, ví dụ user id | `ctx.rate_limiter.check("posts.create", user.id(), Quota::per_minute(10)).await?` |
 
 - Vượt giới hạn: 429 `rate_limited`, header `Retry-After` (giây, tối thiểu 1).
-- Key Redis: `fw:rl:<bucket>:<key>`.
-- Redis lỗi hoặc chậm hơn `RATE_LIMIT_TIMEOUT_MS` (100): cho request đi qua, log `warn`. Rate limit không bao giờ làm sập API.
+- `RateLimit::per_minute(...).burst(n)` cho nhóm route; `RATE_LIMIT_BURST` cho giới hạn toàn cục (`0` = Sliding Window).
+- Key Redis: `fw:rl:sw:<bucket>:<key>` (Sliding Window), `fw:rl:tb:<bucket>:<key>` (Token Bucket). Thuật toán nằm trong key, nên đổi thuật toán của một bucket không gặp giá trị sai kiểu.
+- Mọi lệnh đi qua `RedisGuard`. Redis lỗi, chậm hoặc breaker mở: cho request đi qua. Rate limit không bao giờ làm sập API.
 - Giới hạn toàn cục mặc định tắt vì sau proxy chưa cấu hình `TRUSTED_PROXY_HOPS`, mọi client chung một IP và cả API sẽ bị chặn cùng lúc. Bật khi đã đặt đúng số proxy.
 - Giới hạn toàn cục chỉ theo IP, không theo user: middleware chạy trước khi token được xác minh, và đếm theo `sub` chưa xác minh cho phép kẻ khác đốt hạn mức của nạn nhân.
 
@@ -542,7 +591,7 @@ request_context (request id, span, access log)
 | `CORS_ALLOWED_ORIGINS` | rỗng (không CORS); danh sách origin hoặc `*` |
 | `CORS_MAX_AGE_SECS` | `600` |
 | `RATE_LIMIT_PER_MINUTE` | `0` (tắt) |
-| `RATE_LIMIT_TIMEOUT_MS` | `100` |
+| `RATE_LIMIT_BURST` | `0`: Sliding Window; `> 0`: Token Bucket với dung lượng này |
 | `TRUSTED_PROXY_HOPS` | `0` |
 
 ## 8. Background Jobs
@@ -839,6 +888,7 @@ Các service: Axum app, PostgreSQL, GoTrue, Redis, Centrifugo, Adminer. Mọi po
 | 2 | Auth: `GoTrueClient`, verify JWT, `AuthUser`, logout, ban, revocation |
 | 3 | RBAC: bảng `fw.*`, `Principal`, đồng bộ permission, cache Redis, `create-admin`, `grant-role` |
 | 4 | HTTP utilities: `ValidatedJson`, pagination, CORS, rate limit |
+| 4.5 | Redis: `RedisGuard` (timeout chung + circuit breaker), key/script theo quy tắc Cluster, bỏ Lua ở RBAC; rate limit Sliding Window + Token Bucket (GCRA) |
 | 5 | Jobs: queue, retry, dead, cron, worker, CLI `jobs` |
 | 6 | Realtime: outbox, subscription token, channel policy, config Centrifugo |
 | 7 | Storage giữ chỗ, template app + module mẫu `notes`, tài liệu, test tích hợp |
