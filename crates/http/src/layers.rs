@@ -4,14 +4,18 @@ use std::time::Duration;
 
 use axum::Router;
 use axum::extract::{DefaultBodyLimit, Request, State};
-use axum::http::StatusCode;
+use axum::http::{HeaderName, HeaderValue, Method, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use fw_kernel::AppError;
+use tower_http::cors::{AllowOrigin, CorsLayer};
 
-use crate::config::HttpConfig;
+use crate::config::{CorsConfig, CorsOrigins, HttpConfig};
 
-/// Adds, from innermost to outermost: body size limit, request timeout.
+/// Adds, from innermost to outermost: body size limit, request timeout, CORS.
+///
+/// CORS is outermost so that every answer, errors included, carries the CORS
+/// headers; otherwise browsers hide the error body from the frontend.
 pub fn apply(router: Router, config: &HttpConfig) -> Router {
     let mut router = router.layer(DefaultBodyLimit::max(config.body_limit));
     if !config.request_timeout.is_zero() {
@@ -20,7 +24,43 @@ pub fn apply(router: Router, config: &HttpConfig) -> Router {
             timeout,
         ));
     }
+    if let Some(cors) = cors_layer(&config.cors) {
+        router = router.layer(cors);
+    }
     router
+}
+
+/// `None` when no origin is allowed: no CORS headers are sent.
+///
+/// Credentials (cookies) are not allowed: the API uses bearer tokens.
+pub fn cors_layer(config: &CorsConfig) -> Option<CorsLayer> {
+    let origins = match &config.allowed_origins {
+        CorsOrigins::None => return None,
+        CorsOrigins::Any => AllowOrigin::any(),
+        CorsOrigins::List(list) => AllowOrigin::list(
+            list.iter()
+                .filter_map(|origin| HeaderValue::from_str(origin).ok()),
+        ),
+    };
+    Some(
+        CorsLayer::new()
+            .allow_origin(origins)
+            .allow_methods([
+                Method::GET,
+                Method::POST,
+                Method::PUT,
+                Method::PATCH,
+                Method::DELETE,
+            ])
+            .allow_headers([
+                header::AUTHORIZATION,
+                header::CONTENT_TYPE,
+                HeaderName::from_static("x-request-id"),
+                HeaderName::from_static("idempotency-key"),
+            ])
+            .expose_headers([HeaderName::from_static("x-request-id"), header::RETRY_AFTER])
+            .max_age(config.max_age),
+    )
 }
 
 /// Cancels the handler after `limit`. Dropping the handler future also
@@ -65,6 +105,10 @@ mod tests {
             &HttpConfig {
                 body_limit: 16,
                 request_timeout: Duration::from_millis(timeout_ms),
+                cors: CorsConfig {
+                    allowed_origins: CorsOrigins::List(vec!["http://localhost:5173".into()]),
+                    max_age: Duration::from_secs(600),
+                },
             },
         )
     }
@@ -78,6 +122,37 @@ mod tests {
             (StatusCode::SERVICE_UNAVAILABLE, "request_timeout")
         );
         assert_eq!(send(app(0), req()).await.0, StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn cors_headers_for_allowed_origin_only() {
+        let preflight = |origin: &str| {
+            Request::options("/echo")
+                .header("origin", origin)
+                .header("access-control-request-method", "POST")
+                .body(Body::empty())
+                .unwrap()
+        };
+        let res = tower::ServiceExt::oneshot(app(1000), preflight("http://localhost:5173"))
+            .await
+            .unwrap();
+        assert_eq!(
+            res.headers()["access-control-allow-origin"],
+            "http://localhost:5173"
+        );
+        let res = tower::ServiceExt::oneshot(app(1000), preflight("https://evil.example"))
+            .await
+            .unwrap();
+        assert!(!res.headers().contains_key("access-control-allow-origin"));
+
+        // Error answers carry CORS headers too.
+        let req = Request::post("/echo")
+            .header("origin", "http://localhost:5173")
+            .body(Body::from("{}"))
+            .unwrap();
+        let res = tower::ServiceExt::oneshot(app(1000), req).await.unwrap();
+        assert_eq!(res.status(), StatusCode::UNSUPPORTED_MEDIA_TYPE);
+        assert!(res.headers().contains_key("access-control-allow-origin"));
     }
 
     #[tokio::test]

@@ -8,7 +8,7 @@ pub mod layers;
 pub mod pagination;
 pub mod validate;
 
-pub use config::HttpConfig;
+pub use config::{CorsConfig, CorsOrigins, HttpConfig};
 pub use extract::{Json, Path, Query};
 pub use pagination::{CursorPage, CursorParams, OffsetPage, OffsetParams};
 pub use validate::{ValidatedJson, ValidatedQuery};
