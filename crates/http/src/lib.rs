@@ -14,7 +14,7 @@ pub use client_ip::ClientIp;
 pub use config::{CorsConfig, CorsOrigins, HttpConfig};
 pub use extract::{Json, Path, Query};
 pub use pagination::{CursorPage, CursorParams, OffsetPage, OffsetParams};
-pub use rate_limit::{RateLimit, RateLimiter};
+pub use rate_limit::{Quota, RateLimit, RateLimiter};
 pub use validate::{ValidatedJson, ValidatedQuery};
 
 /// Re-exported for `#[validate(...)]` helpers; the derive itself needs a

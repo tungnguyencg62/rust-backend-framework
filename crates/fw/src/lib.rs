@@ -60,7 +60,7 @@ pub mod prelude {
         App, AppError, AppResult, AuthUser, Ctx, FieldError, Module, Permission, Principal,
     };
     pub use fw_http::{
-        CursorPage, CursorParams, Json, OffsetPage, OffsetParams, Path, Query, RateLimit,
+        CursorPage, CursorParams, Json, OffsetPage, OffsetParams, Path, Query, Quota, RateLimit,
         ValidatedJson, ValidatedQuery,
     };
     pub use sqlx::migrate::Migrator;

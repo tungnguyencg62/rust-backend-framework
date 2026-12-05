@@ -11,17 +11,30 @@
 //!    ```
 //! 3. **In a handler, with any key**, e.g. per user:
 //!    ```ignore
-//!    limiter.check("posts.create", user.id(), 10, Duration::from_secs(60)).await?;
+//!    limiter.check("posts.create", user.id(), Quota::per_minute(10)).await?;
 //!    ```
 //!    `limiter` is `ctx.rate_limiter` in the `fw` crate.
 //!
 //! Over the limit: 429 `rate_limited` with `Retry-After` (seconds).
 //!
-//! Algorithm: fixed window per key, starting at the key's first request.
-//! Right at a window boundary a client can send up to twice the limit.
+//! # Algorithm: sliding window counter
 //!
-//! If Redis fails or is slower than `RATE_LIMIT_TIMEOUT_MS`, requests are
-//! allowed and a warning is logged: rate limiting never takes the API down.
+//! Each key keeps the count of the current fixed window and of the previous
+//! one. The rate is estimated as
+//! `previous × (share of the previous window still inside the last window) + current`.
+//! A request is allowed while the estimate stays at or below the limit.
+//! Rejected requests are not counted.
+//!
+//! This removes the fixed window's "twice the limit at the boundary" burst.
+//! It is an estimate that assumes requests of the previous window were spread
+//! evenly; real traffic can deviate slightly from the exact limit.
+//!
+//! The time comes from Redis (`TIME`), so instances with skewed clocks agree.
+//! Each script touches a single key passed in `KEYS`.
+//!
+//! If Redis fails, times out (`REDIS_GUARD_TIMEOUT_MS`) or its circuit
+//! breaker is open, requests are allowed: rate limiting never takes the API
+//! down.
 
 use std::fmt::Display;
 use std::sync::Arc;
@@ -32,7 +45,7 @@ use axum::extract::{Request, State};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use fw_kernel::AppError;
-use redis::aio::ConnectionManager;
+use fw_kernel::redis::{GuardError, RedisGuard};
 
 use crate::client_ip;
 
@@ -40,37 +53,104 @@ use crate::client_ip;
 /// often from one address.
 const EXEMPT_PATHS: &[&str] = &["/health", "/ready"];
 
-const HIT_SCRIPT: &str = r"
-local count = redis.call('INCR', KEYS[1])
-if count == 1 then redis.call('PEXPIRE', KEYS[1], ARGV[1]) end
-return {count, redis.call('PTTL', KEYS[1])}
+/// KEYS[1]: hash `{w: window index, c: count in w, p: count in w - 1}`.
+/// ARGV: limit, window in ms. Returns `{allowed (0/1), retry after in ms}`.
+const SLIDING_WINDOW_SCRIPT: &str = r"
+local limit = tonumber(ARGV[1])
+local win = tonumber(ARGV[2])
+local t = redis.call('TIME')
+local now = tonumber(t[1]) * 1000 + math.floor(tonumber(t[2]) / 1000)
+local w = math.floor(now / win)
+
+local data = redis.call('HMGET', KEYS[1], 'w', 'c', 'p')
+local sw = tonumber(data[1])
+local c = tonumber(data[2]) or 0
+local p = tonumber(data[3]) or 0
+if sw == w - 1 then
+  p = c
+  c = 0
+elseif sw ~= w then
+  p = 0
+  c = 0
+end
+
+local elapsed = (now - w * win) / win
+if p * (1 - elapsed) + c + 1 > limit then
+  local allow_at
+  if c + 1 <= limit then
+    -- the previous window's weight must shrink enough within this window
+    allow_at = w * win + (1 - (limit - c - 1) / p) * win
+  else
+    -- next window: today's count becomes the previous one
+    allow_at = (w + 1) * win + (1 - (limit - 1) / c) * win
+  end
+  return {0, math.max(1, math.ceil(allow_at - now))}
+end
+
+redis.call('HSET', KEYS[1], 'w', w, 'c', c + 1, 'p', p)
+redis.call('PEXPIRE', KEYS[1], win * 2)
+return {1, 0}
 ";
 
-/// Cheap to clone; all clones share one Redis connection.
+/// How many requests a key may make.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Quota {
+    limit: u32,
+    window: Duration,
+}
+
+impl Quota {
+    /// `limit` requests per `window`. A limit of 0 is treated as 1.
+    pub const fn new(limit: u32, window: Duration) -> Self {
+        Self {
+            limit: if limit == 0 { 1 } else { limit },
+            window,
+        }
+    }
+
+    pub const fn per_second(limit: u32) -> Self {
+        Self::new(limit, Duration::from_secs(1))
+    }
+
+    pub const fn per_minute(limit: u32) -> Self {
+        Self::new(limit, Duration::from_secs(60))
+    }
+
+    pub const fn per_hour(limit: u32) -> Self {
+        Self::new(limit, Duration::from_secs(3600))
+    }
+
+    pub const fn limit(&self) -> u32 {
+        self.limit
+    }
+
+    pub const fn window(&self) -> Duration {
+        self.window
+    }
+}
+
+/// Cheap to clone; all clones share one Redis connection and breaker.
 #[derive(Clone)]
 pub struct RateLimiter {
     inner: Arc<Inner>,
 }
 
 struct Inner {
-    redis: ConnectionManager,
-    timeout: Duration,
-    script: redis::Script,
+    redis: RedisGuard,
+    sliding_window: redis::Script,
 }
 
 impl RateLimiter {
-    pub fn new(redis: ConnectionManager, timeout: Duration) -> Self {
+    pub fn new(redis: RedisGuard) -> Self {
         Self {
             inner: Arc::new(Inner {
                 redis,
-                timeout,
-                script: redis::Script::new(HIT_SCRIPT),
+                sliding_window: redis::Script::new(SLIDING_WINDOW_SCRIPT),
             }),
         }
     }
 
-    /// Counts one request for `key` in `bucket`. More than `limit` requests
-    /// within `window` answer 429.
+    /// Counts one request for `key` in `bucket`; over `quota` answers 429.
     ///
     /// `bucket` names the limit (e.g. `posts.create`), so different limits on
     /// the same key do not share a counter.
@@ -78,31 +158,39 @@ impl RateLimiter {
         &self,
         bucket: &str,
         key: impl Display,
-        limit: u32,
-        window: Duration,
+        quota: Quota,
     ) -> Result<(), AppError> {
-        let redis_key = format!("fw:rl:{bucket}:{key}");
-        let window_ms = window.as_millis().max(1) as u64;
-        let mut conn = self.inner.redis.clone();
-        let mut invocation = self.inner.script.key(&redis_key);
-        invocation.arg(window_ms);
-        let hit = invocation.invoke_async::<(u64, i64)>(&mut conn);
+        let redis_key = format!("fw:rl:sw:{bucket}:{key}");
+        let window_ms = quota.window.as_millis().max(1) as u64;
+        let limit = quota.limit;
+        let script = &self.inner.sliding_window;
+        let outcome = self
+            .inner
+            .redis
+            .run(|mut conn| async move {
+                let mut invocation = script.key(redis_key);
+                invocation.arg(limit).arg(window_ms);
+                invocation.invoke_async::<(u8, u64)>(&mut conn).await
+            })
+            .await;
+        decide(bucket, outcome)
+    }
+}
 
-        match tokio::time::timeout(self.inner.timeout, hit).await {
-            Ok(Ok((count, ttl_ms))) if count > u64::from(limit) => {
-                let retry_after = Duration::from_millis(ttl_ms.max(0) as u64);
-                tracing::debug!(bucket, count, limit, "rate limit exceeded");
-                Err(AppError::rate_limited(retry_after))
-            }
-            Ok(Ok(_)) => Ok(()),
-            Ok(Err(e)) => {
-                tracing::warn!(bucket, error = %e, "rate limit check failed, request allowed");
-                Ok(())
-            }
-            Err(_) => {
-                tracing::warn!(bucket, "rate limit check timed out, request allowed");
-                Ok(())
-            }
+fn decide(bucket: &str, outcome: Result<(u8, u64), GuardError>) -> Result<(), AppError> {
+    match outcome {
+        Ok((1, _)) => Ok(()),
+        Ok((_, retry_ms)) => {
+            tracing::debug!(bucket, retry_ms, "rate limit exceeded");
+            Err(AppError::rate_limited(Duration::from_millis(retry_ms)))
+        }
+        Err(GuardError::Open) => {
+            tracing::debug!(bucket, "redis breaker open, rate limit skipped");
+            Ok(())
+        }
+        Err(e) => {
+            tracing::warn!(bucket, error = %e, "rate limit check failed, request allowed");
+            Ok(())
         }
     }
 }
@@ -111,21 +199,16 @@ impl RateLimiter {
 #[derive(Debug, Clone, Copy)]
 pub struct RateLimit {
     bucket: &'static str,
-    limit: u32,
-    window: Duration,
+    quota: Quota,
 }
 
 impl RateLimit {
-    pub const fn new(bucket: &'static str, limit: u32, window: Duration) -> Self {
-        Self {
-            bucket,
-            limit,
-            window,
-        }
+    pub const fn new(bucket: &'static str, quota: Quota) -> Self {
+        Self { bucket, quota }
     }
 
     pub const fn per_minute(bucket: &'static str, limit: u32) -> Self {
-        Self::new(bucket, limit, Duration::from_secs(60))
+        Self::new(bucket, Quota::per_minute(limit))
     }
 
     /// Limits every route of `router` (call after adding the routes). All
@@ -147,18 +230,15 @@ async fn per_route(State(limit): State<RateLimit>, req: Request, next: Next) -> 
         return next.run(req).await;
     };
     let key = ip_key(&req);
-    if let Err(e) = limiter
-        .check(limit.bucket, key, limit.limit, limit.window)
-        .await
-    {
+    if let Err(e) = limiter.check(limit.bucket, key, limit.quota).await {
         return e.into_response();
     }
     next.run(req).await
 }
 
-/// Global per-IP limit; `state` is (limiter, requests per minute).
+/// Global per-IP limit.
 pub(crate) async fn global(
-    State((limiter, per_minute)): State<(RateLimiter, u32)>,
+    State((limiter, quota)): State<(RateLimiter, Quota)>,
     req: Request,
     next: Next,
 ) -> Response {
@@ -166,10 +246,7 @@ pub(crate) async fn global(
         return next.run(req).await;
     }
     let key = ip_key(&req);
-    if let Err(e) = limiter
-        .check("global", key, per_minute, Duration::from_secs(60))
-        .await
-    {
+    if let Err(e) = limiter.check("global", key, quota).await {
         return e.into_response();
     }
     next.run(req).await

@@ -171,7 +171,7 @@ impl AppBuilder {
         let auth = Auth::new(auth_config, revocation).map_err(Error::Auth)?;
         let rbac = Rbac::new(pool.clone(), redis_guard.clone(), rbac_config);
         self.sync_permissions(&rbac).await?;
-        let rate_limiter = RateLimiter::new(redis.clone(), http_config.rate_limit_timeout);
+        let rate_limiter = RateLimiter::new(redis_guard.clone());
         log_http_config(&http_config);
 
         let shutdown_token = CancellationToken::new();

@@ -13,7 +13,7 @@ use tower_http::cors::{AllowOrigin, CorsLayer};
 
 use crate::client_ip::TrustedProxies;
 use crate::config::{CorsConfig, CorsOrigins, HttpConfig};
-use crate::rate_limit::{self, RateLimiter};
+use crate::rate_limit::{self, Quota, RateLimiter};
 
 /// Adds, from innermost to outermost: body size limit, request timeout,
 /// global rate limit, the `RateLimiter` and `TrustedProxies` extensions, CORS.
@@ -32,7 +32,10 @@ pub fn apply(router: Router, config: &HttpConfig, limiter: Option<&RateLimiter>)
     if let Some(limiter) = limiter {
         if config.rate_limit_per_minute > 0 {
             router = router.layer(middleware::from_fn_with_state(
-                (limiter.clone(), config.rate_limit_per_minute),
+                (
+                    limiter.clone(),
+                    Quota::per_minute(config.rate_limit_per_minute),
+                ),
                 rate_limit::global,
             ));
         }
@@ -125,7 +128,6 @@ mod tests {
                     max_age: Duration::from_secs(600),
                 },
                 rate_limit_per_minute: 0,
-                rate_limit_timeout: Duration::from_millis(100),
                 trusted_proxy_hops: 0,
             },
             None,

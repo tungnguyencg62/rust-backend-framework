@@ -8,7 +8,6 @@
 //! ```
 
 use std::process::ExitCode;
-use std::time::Duration;
 
 use fw::axum::Router;
 use fw::axum::extract::State;
@@ -213,8 +212,7 @@ async fn create(
         .check(
             "greetings.create",
             principal.user_id(),
-            10,
-            Duration::from_secs(60),
+            Quota::per_minute(10),
         )
         .await?;
     let text = body.text.trim();
