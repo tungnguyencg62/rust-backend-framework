@@ -1,0 +1,32 @@
+[workspace]
+resolver = "3"
+members = ["app", "modules/*"]
+# `cargo run` starts the application.
+default-members = ["app"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.94"
+publish = false
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.dependencies]
+# The framework. Upgrade by changing the tag (see README.md).
+fw = { git = "https://github.com/tungnguyencg62/rust-backend-framework", tag = "v0.1.0", features = ["openapi"] }
+
+# Modules of this application. Add one line per new module.
+notes = { path = "modules/notes" }
+
+# Same major versions as the framework, so Cargo builds each crate once.
+chrono = { version = "0.4", features = ["serde"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sqlx = { version = "0.9", default-features = false, features = ["chrono", "macros", "migrate", "postgres", "runtime-tokio", "uuid"] }
+tokio = { version = "1", features = ["full"] }
+tracing = "0.1"
+utoipa = { version = "6", features = ["chrono", "uuid"] }
+uuid = { version = "1", features = ["serde", "v7"] }
+validator = { version = "0.21", features = ["derive"] }
