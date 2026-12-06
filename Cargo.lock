@@ -1073,6 +1073,11 @@ dependencies = [
 [[package]]
 name = "fw-testing"
 version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "fw-storage",
+ "tokio",
+]
 
 [[package]]
 name = "generic-array"
