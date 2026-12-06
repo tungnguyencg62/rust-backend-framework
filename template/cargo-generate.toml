@@ -1,0 +1,7 @@
+# Template of an application built on the framework. See README.md of the
+# framework repository, section "Tạo dự án mới".
+[template]
+cargo_generate_version = ">=0.23.0"
+# Only these files contain placeholders ({{project-name}}); every other file
+# is copied as it is, so Rust code and JSON with "{{" stay untouched.
+include = ["app/Cargo.toml", "docker-compose.yml", "docker/centrifugo/centrifugo.env", "README.md"]
