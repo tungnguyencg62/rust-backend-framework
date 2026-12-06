@@ -9,9 +9,11 @@ pub mod client;
 pub mod config;
 pub mod error;
 pub mod namespace;
+pub mod token;
 
 pub use channel::{Channel, Envelope, Event, USER_NAMESPACE};
 pub use client::{CentrifugoClient, CentrifugoError};
 pub use config::{RealtimeConfig, TOKEN_AUDIENCE};
 pub use error::RealtimeError;
 pub use namespace::{ChannelPolicy, Decision, Namespace, NamespaceError, Namespaces};
+pub use token::{SignedToken, TokenSigner};
