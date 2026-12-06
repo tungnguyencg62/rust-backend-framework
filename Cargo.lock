@@ -1039,7 +1039,12 @@ dependencies = [
 name = "fw-realtime"
 version = "0.1.0"
 dependencies = [
+ "chrono",
  "fw-kernel",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "uuid",
 ]
 
 [[package]]
