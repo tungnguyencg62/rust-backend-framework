@@ -10,6 +10,7 @@ use crate::claims::JwtVerifier;
 use crate::config::{AuthConfig, FailMode};
 use crate::error::AuthError;
 use crate::gotrue::GoTrueClient;
+use crate::hooks::AuthHooks;
 use crate::revocation::RevocationStore;
 use crate::user::AuthUser;
 
@@ -24,6 +25,7 @@ struct Inner {
     verifier: JwtVerifier,
     revocation: Arc<dyn RevocationStore>,
     gotrue: GoTrueClient,
+    hooks: Vec<Arc<dyn AuthHooks>>,
 }
 
 impl Auth {
@@ -36,8 +38,18 @@ impl Auth {
                 verifier,
                 revocation,
                 gotrue,
+                hooks: Vec::new(),
             }),
         })
+    }
+
+    /// Adds hooks called after logout and ban. Call before cloning.
+    pub fn with_hooks(mut self, hooks: Vec<Arc<dyn AuthHooks>>) -> Self {
+        match Arc::get_mut(&mut self.inner) {
+            Some(inner) => inner.hooks.extend(hooks),
+            None => tracing::error!("Auth::with_hooks called after Auth was cloned; hooks ignored"),
+        }
+        self
     }
 
     pub fn config(&self) -> &AuthConfig {
@@ -91,6 +103,9 @@ impl Auth {
             .await?;
         self.inner.gotrue.logout(user.access_token()).await?;
         tracing::info!(user_id = %user.id(), session_id = %user.session_id(), "user logged out");
+        for hook in &self.inner.hooks {
+            hook.on_logout(user.id(), user.session_id()).await;
+        }
         Ok(())
     }
 
@@ -104,6 +119,9 @@ impl Auth {
             .await?;
         self.inner.gotrue.ban_user(user_id, duration).await?;
         tracing::info!(%user_id, duration, "user banned");
+        for hook in &self.inner.hooks {
+            hook.on_ban(user_id).await;
+        }
         Ok(())
     }
 
