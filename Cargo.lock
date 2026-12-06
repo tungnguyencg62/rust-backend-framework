@@ -1038,6 +1038,9 @@ dependencies = [
 [[package]]
 name = "fw-realtime"
 version = "0.1.0"
+dependencies = [
+ "fw-kernel",
+]
 
 [[package]]
 name = "fw-storage"

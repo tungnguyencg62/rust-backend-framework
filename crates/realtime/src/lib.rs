@@ -1,7 +1,8 @@
 //! Realtime messaging through Centrifugo.
 //!
-//! Planned contents (see `docs/design.md`, section 9):
-//! - `CentrifugoClient` (publish, disconnect)
-//! - `publish` / `notify_user` through the outbox job `fw.realtime.publish`
-//! - connection token and subscription token endpoints
-//! - `ChannelPolicy` registered by modules
+//! Optional: disabled unless `CENTRIFUGO_API_URL` is set. See
+//! `docs/design.md`, section 9.
+
+pub mod config;
+
+pub use config::{RealtimeConfig, TOKEN_AUDIENCE};
