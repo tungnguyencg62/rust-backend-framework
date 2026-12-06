@@ -1,0 +1,12 @@
+# Build output
+target/
+
+# Secrets and local settings (never commit)
+.env
+.env.*
+!.env.example
+
+# Editors and OS
+.idea/
+*.swp
+.DS_Store

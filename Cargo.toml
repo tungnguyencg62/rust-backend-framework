@@ -1,8 +1,8 @@
 [workspace]
 resolver = "3"
 members = ["crates/*"]
-# examples/order-api là dự án tham khảo độc lập, có Cargo.lock riêng.
-exclude = ["examples"]
+# examples/order-api: dự án tham khảo độc lập. template: workspace riêng cho cargo-generate.
+exclude = ["examples", "template"]
 
 [workspace.package]
 version = "0.1.0"
