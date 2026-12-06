@@ -44,6 +44,7 @@ pub use fw_jobs as jobs;
 pub use fw_kernel as kernel;
 pub use fw_rbac as rbac;
 pub use fw_realtime as realtime;
+pub use fw_storage as storage;
 
 pub use fw_auth::AuthUser;
 pub use fw_kernel::error::AppResult;

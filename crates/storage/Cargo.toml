@@ -1,6 +1,6 @@
 [package]
 name = "fw-storage"
-description = "File storage (placeholder)"
+description = "File storage (placeholder): the Storage trait and object keys"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -9,3 +9,8 @@ rust-version.workspace = true
 workspace = true
 
 [dependencies]
+fw-kernel.workspace = true
+
+async-trait.workspace = true
+bytes.workspace = true
+thiserror.workspace = true
