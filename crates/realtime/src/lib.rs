@@ -12,6 +12,7 @@ pub mod hooks;
 pub mod jobs;
 pub mod namespace;
 mod realtime;
+pub mod routes;
 pub mod token;
 
 pub use channel::{Channel, Envelope, Event, USER_NAMESPACE};
