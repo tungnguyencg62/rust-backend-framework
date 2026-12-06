@@ -16,7 +16,7 @@ Tài liệu ghi lại các quyết định thiết kế đã chốt. Mục nào 
 
 ## 2. Cách phân phối: workspace crates + template app
 
-Framework là các library crate trong một Cargo workspace. Template app là một app mỏng dùng các crate đó. Sửa lỗi framework thì các dự án chỉ cần `cargo update`, không phải vá tay từng bản copy.
+Framework là các library crate trong một Cargo workspace. Template app là một app mỏng dùng các crate đó. Sửa lỗi framework thì các dự án chỉ cần đổi tag phiên bản trong `Cargo.toml`, không phải vá tay từng bản copy.
 
 ```
 crates/
@@ -28,9 +28,9 @@ crates/
   jobs/      # job queue trên Postgres, retry, cron, worker
   realtime/  # Centrifugo client, publish qua outbox, cấp token
   storage/   # trait Storage (giữ chỗ)
-  testing/   # test helpers, mock store, JWT giả
-template/    # template app cho cargo-generate (xem mục 11)
-docker/      # docker-compose, init script, cấu hình Centrifugo
+  testing/   # test helpers, MemoryStorage
+template/    # template app cho cargo-generate, có docker-compose và .env.example (mục 11, 13)
+scripts/     # check-template.sh
 examples/    # code order-api hiện tại, chỉ để tham khảo
 ```
 
@@ -879,7 +879,7 @@ ctx.realtime.publish_now(&channel, event).await?;                 // trả Resul
 
 - **Không đảm bảo thứ tự**: event có thể đến sai thứ tự khi một event phải thử lại. Client coi event là **tín hiệu** có thay đổi và tải lại dữ liệu qua REST khi cần; dùng `ts` để bỏ event cũ hơn dữ liệu đang có.
 - **Hạn sống**: event chưa gửi được sau `REALTIME_EVENT_TTL_SECS` (60 giây) kể từ lúc tạo thì bị bỏ, log `warn`. Tuổi event tính bằng đồng hồ Postgres.
-- Job `fw.realtime.publish`: ưu tiên −5 (trước job thường), 5 lượt, backoff 1s, 2s, 4s, 8s. Lỗi tạm thời của Centrifugo (mạng, 5xx, mã 100/111, `temporary`) thì thử lại; lỗi do dữ liệu (`102 unknown channel`, `107 bad request`) thì `dead`.
+- Job `fw.realtime.publish`: ưu tiên −5 (trước job thường), backoff 1s, 2s, 4s rồi 8s mỗi lần. **Số lượt tính theo `REALTIME_EVENT_TTL_SECS` lúc đẩy job**: đủ để tổng thời gian chờ, kể cả khi jitter rút ngắn mọi lần chờ 20%, vượt TTL (TTL 60 giây → 13 lượt). Nhờ vậy, khi Centrifugo lỗi tạm thời, event luôn được thử đủ TTL rồi bị bỏ bởi kiểm tra hạn sống, không chuyển `dead` sớm. Lỗi tạm thời của Centrifugo (mạng, 5xx, mã 100/111, `temporary`) thì thử lại; lỗi do dữ liệu (`102 unknown channel`, `107 bad request`) thì `dead`.
 - Client **không** được publish trực tiếp lên Centrifugo (mặc định của Centrifugo, framework giữ nguyên). Mọi hành động đi qua REST API.
 
 ### Logout và ban
@@ -890,7 +890,7 @@ ctx.realtime.publish_now(&channel, event).await?;                 // trả Resul
 | Mã | 3011 (client kết nối lại) | 3503 (client không kết nối lại) |
 | Kết quả | Thiết bị khác tự kết nối lại ngay; thiết bị vừa logout xin token mới bị 401 nên dừng | Không thiết bị nào kết nối lại |
 
-- Gọi qua job `fw.realtime.disconnect` (ưu tiên −10, có thử lại), nên Centrifugo lỗi thì logout vẫn thành công.
+- Gọi qua job `fw.realtime.disconnect` (ưu tiên −10, 10 lượt, backoff tối đa 8 giây), nên Centrifugo lỗi thì logout vẫn thành công.
 - `fw-auth` chỉ phát sự kiện qua trait `AuthHooks` (`on_logout`, `on_ban`); `fw-realtime` cài trait này, crate `fw` nối hai bên. `fw-auth` không phụ thuộc `fw-realtime`.
 
 ### Client HTTP tới Centrifugo
@@ -915,7 +915,21 @@ ctx.realtime.publish_now(&channel, event).await?;                 // trả Resul
 
 ## 10. File Storage (giữ chỗ)
 
-Crate `storage` chỉ có trait `Storage` và ghi chú TODO. Chưa có implementation, endpoint hay bảng nào.
+Crate `fw-storage` chỉ có phần khung, chưa có implementation thật, biến môi trường, route hay bảng nào.
+
+```rust
+#[async_trait]
+pub trait Storage: Send + Sync + 'static {
+    async fn put(&self, key: &ObjectKey, data: Bytes, content_type: &str) -> Result<(), StorageError>;
+    async fn get(&self, key: &ObjectKey) -> Result<Option<Object>, StorageError>; // None: không có
+    async fn delete(&self, key: &ObjectKey) -> Result<(), StorageError>;          // key không có vẫn Ok
+}
+```
+
+- `ObjectKey` kiểm tra lúc tạo: các đoạn ngăn bằng `/`, mỗi đoạn gồm `A-Z a-z 0-9 - _ .`, không có đoạn rỗng, `.` hoặc `..`, tối đa 1024 byte. Implementation lưu trên đĩa sau này không bị path traversal. Tên file của người dùng phải được module chuẩn hóa trước.
+- Dữ liệu là `Bytes`, nằm trọn trong bộ nhớ, đủ cho file nhỏ. Upload theo stream sẽ là method mới có mặc định.
+- Trait dùng được dạng `Arc<dyn Storage>`. Chưa có trong `Ctx`; thêm khi có implementation đầu tiên (S3, đĩa).
+- `fw-testing` có `MemoryStorage` cho test.
 
 ## 11. Kiến trúc Business Module và template app
 
@@ -1032,8 +1046,14 @@ my-app/
 └── docs/
 ```
 
-- Framework và template nằm chung một repo. Dev tạo dự án bằng `cargo generate`.
+- Framework và template nằm chung một repo, template ở thư mục `template/`. Dev tạo dự án bằng [cargo-generate](https://github.com/cargo-generate/cargo-generate):
+  ```
+  cargo install cargo-generate      # một lần
+  cargo generate --git https://github.com/tungnguyencg62/rust-backend-framework template --name shop-api
+  ```
+- cargo-generate chỉ thay placeholder (`{{project-name}}`, `{{crate_name}}`) trong các file liệt kê ở `include` của `template/cargo-generate.toml`. Các file khác được chép nguyên, nên code Rust có `{{` trong `format!` không bị hỏng.
 - Template trỏ tới framework qua git kèm tag phiên bản (`tag = "v0.1.0"`). Nâng cấp framework thì đổi tag.
+- `scripts/check-template.sh` (ở repo framework) sinh dự án ra thư mục tạm, đổi dependency `fw` sang đường dẫn local, rồi chạy `cargo clippy` và `cargo test`. Template vì vậy luôn biên dịch được với framework hiện tại, kể cả trước khi có tag.
 - **Module mẫu `notes`**: CRUD, kiểm tra quyền sở hữu, validation, cả hai kiểu pagination, một job và một lần publish realtime. Mục đích là minh họa cách dùng mọi tính năng, không phải module nghiệp vụ trọng tâm.
 
 ## 12. Testing
@@ -1046,7 +1066,20 @@ my-app/
 
 ## 13. Docker Compose
 
-Các service: Axum app, PostgreSQL, GoTrue, Redis, Centrifugo, Adminer. Mọi port chỉ bind `127.0.0.1`. Secret nằm trong `.env`, không commit.
+File `docker-compose.yml` nằm trong template (dự án sinh ra có sẵn). Các service: PostgreSQL, GoTrue, Redis, Centrifugo, Adminer. App **không** chạy trong compose: khi dev, app chạy trên máy bằng `cargo run`. Mọi port chỉ bind `127.0.0.1`.
+
+**Một file `.env` duy nhất** cho cả compose và app:
+
+| File | Commit | Nội dung |
+|---|---|---|
+| `.env.example` | Có | Mọi biến, secret để trống. Đóng vai trò tài liệu |
+| `.env` | Không | Giá trị thật, do `scripts/init-env.sh` tạo |
+
+- `scripts/init-env.sh` chép `.env.example` thành `.env`, điền mọi secret bằng `openssl rand -hex 32` và ghép `DATABASE_URL`, `REDIS_URL` từ mật khẩu vừa sinh. `.env` đã có thì không ghi đè.
+- Compose lấy secret từ `.env` và truyền cho từng container (`GOTRUE_JWT_SECRET: ${JWT_SECRET}`), nên các giá trị phải trùng nhau (JWT secret, mật khẩu DB, secret Centrifugo) chỉ khai báo một lần. Thiếu biến thì compose dừng và báo tên biến.
+- Cấu hình namespace của Centrifugo nằm trong `docker/centrifugo/centrifugo.env`, sinh bằng `cargo run -- realtime config > docker/centrifugo/centrifugo.env`. File này không có secret nên được commit; chạy lại lệnh khi thêm namespace. Secret của Centrifugo lấy từ `.env`.
+- Sửa so với compose cũ: healthcheck Postgres dùng TCP (`pg_isready -h 127.0.0.1`), vì lúc init Postgres chỉ nghe qua socket và báo healthy quá sớm; GoTrue đặt `GOTRUE_JWT_DEFAULT_GROUP_NAME=authenticated`, vì không có thì claim `role` rỗng.
+- Ở production không dùng file `.env`; đặt biến môi trường trên nền tảng deploy.
 
 ## 14. Lỗi trong code cũ cần sửa khi chuyển sang framework
 
