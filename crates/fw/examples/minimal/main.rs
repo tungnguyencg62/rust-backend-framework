@@ -1,7 +1,7 @@
 //! Smallest application using the framework: one module with migrations,
 //! permissions, validation, both kinds of pagination, rate limits, background
-//! jobs, a cron schedule, public and authenticated routes, and an OpenAPI
-//! description.
+//! jobs, a cron schedule, realtime events, public and authenticated routes,
+//! and an OpenAPI description.
 //!
 //! ```sh
 //! DATABASE_URL=postgres://... REDIS_URL=redis://... JWT_SECRET=... GOTRUE_URL=http://127.0.0.1:9999 \
@@ -17,6 +17,7 @@ use fw::axum::routing::get;
 use fw::http::RateLimiter;
 use fw::kernel::error::ErrorBody;
 use fw::prelude::*;
+use fw::realtime::Realtime;
 use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
 use utoipa::{OpenApi, ToSchema};
@@ -51,6 +52,7 @@ impl Module for GreetingsModule {
         let state = GreetingsState {
             db: ctx.db.clone(),
             limiter: ctx.rate_limiter.clone(),
+            realtime: ctx.realtime.clone(),
         };
         // Public reads: at most 120 requests per minute per client IP
         // (sliding window).
@@ -77,11 +79,29 @@ impl Module for GreetingsModule {
 
     fn jobs(&self, ctx: &Ctx) -> Vec<JobHandler> {
         // `ctx.db` here is the worker's pool.
-        let state = JobState { db: ctx.db.clone() };
+        let state = JobState {
+            db: ctx.db.clone(),
+            realtime: ctx.realtime.clone(),
+        };
         vec![
             JobHandler::new::<AnnounceGreeting>(state.clone()),
             JobHandler::new::<CountGreetings>(state),
         ]
+    }
+
+    /// Channels `greetings:<id>`. Centrifugo's configuration is generated from
+    /// this with `app realtime config`.
+    fn namespaces(&self) -> Vec<Namespace> {
+        vec![Namespace::new("greetings")]
+    }
+
+    /// Every signed-in user may subscribe to `greetings:feed`, and to nothing
+    /// else in the namespace.
+    fn channel_policies(&self, _ctx: &Ctx) -> Vec<ChannelPolicy> {
+        vec![ChannelPolicy::new(
+            "greetings",
+            |_principal, channel| async move { Ok((channel.id() == FEED).into()) },
+        )]
     }
 
     fn schedules(&self) -> Vec<Schedule> {
@@ -108,12 +128,17 @@ struct ApiDoc;
 struct GreetingsState {
     db: PgPool,
     limiter: RateLimiter,
+    realtime: Realtime,
 }
+
+/// Channel id of the public feed: `greetings:feed`.
+const FEED: &str = "feed";
 
 /// State of the module's jobs.
 #[derive(Clone)]
 struct JobState {
     db: PgPool,
+    realtime: Realtime,
 }
 
 /// Marks a new greeting as announced. Enqueued in the same transaction as the
@@ -129,17 +154,30 @@ impl Job for AnnounceGreeting {
     type State = JobState;
 
     async fn run(self, state: &JobState, _ctx: &JobContext) -> Result<(), JobError> {
-        let updated = sqlx::query(
+        // The update and the notification to the author commit together.
+        let mut tx = state.db.begin().await?;
+        let author: Option<Option<Uuid>> = sqlx::query_scalar(
             "UPDATE example_greetings SET announced_at = now()
-             WHERE id = $1 AND announced_at IS NULL",
+             WHERE id = $1 AND announced_at IS NULL
+             RETURNING author_id",
         )
         .bind(self.greeting_id)
-        .execute(&state.db)
-        .await?
-        .rows_affected();
-        if updated == 1 {
+        .fetch_optional(&mut *tx)
+        .await?;
+        if let Some(Some(author_id)) = author {
+            let event = Event::new(
+                "greetings.announced",
+                serde_json::json!({ "greeting_id": self.greeting_id }),
+            )
+            .map_err(JobError::permanent)?;
+            state
+                .realtime
+                .notify_user(&mut tx, author_id, event)
+                .await
+                .map_err(JobError::retry)?;
             tracing::info!(greeting_id = %self.greeting_id, "greeting announced");
         }
+        tx.commit().await?;
         Ok(())
     }
 }
@@ -306,6 +344,14 @@ async fn create(
         },
     )
     .await?;
+    // Subscribers of greetings:feed get it once the transaction commits.
+    let event = Event::new(
+        "greetings.created",
+        serde_json::json!({ "id": row.id, "text": row.text, "author_id": row.author_id }),
+    )?;
+    s.realtime
+        .publish(&mut tx, &Channel::new("greetings", FEED)?, event)
+        .await?;
     tx.commit().await?;
     row.mine = true;
     Ok((StatusCode::CREATED, Json(row)))
