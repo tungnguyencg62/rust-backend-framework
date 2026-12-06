@@ -70,6 +70,10 @@ pub struct ClaimedJob {
     /// Attempt number of this run, from 1.
     pub attempts: i32,
     pub max_attempts: i32,
+    /// When the job was enqueued (database clock).
+    pub created_at: DateTime<Utc>,
+    /// When this run was claimed (database clock).
+    pub claimed_at: DateTime<Utc>,
 }
 
 /// Claims up to `limit` ready jobs whose name is in `names`, in priority
@@ -99,7 +103,8 @@ pub async fn claim(
              locked_until = now() + make_interval(secs => l.lease)
          FROM picked, unnest($2::text[], $3::float8[]) AS l(name, lease)
          WHERE j.id = picked.id AND l.name = j.name
-         RETURNING j.id, j.name, j.payload, j.attempts, j.max_attempts",
+         RETURNING j.id, j.name, j.payload, j.attempts, j.max_attempts,
+                   j.created_at, now() AS claimed_at",
     )
     .bind(queue)
     .bind(names)

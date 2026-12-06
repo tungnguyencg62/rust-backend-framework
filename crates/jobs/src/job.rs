@@ -3,6 +3,7 @@
 use std::fmt;
 use std::time::Duration;
 
+use chrono::{DateTime, Utc};
 use fw_kernel::BoxError;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -146,6 +147,8 @@ pub struct JobContext {
     pub(crate) id: i64,
     pub(crate) attempt: u32,
     pub(crate) max_attempts: u32,
+    pub(crate) created_at: DateTime<Utc>,
+    pub(crate) claimed_at: DateTime<Utc>,
     pub(crate) db: PgPool,
 }
 
@@ -165,6 +168,19 @@ impl JobContext {
 
     pub fn is_last_attempt(&self) -> bool {
         self.attempt >= self.max_attempts
+    }
+
+    /// When the job was enqueued, by the database clock.
+    pub fn created_at(&self) -> DateTime<Utc> {
+        self.created_at
+    }
+
+    /// Time between enqueue and the start of this run, both measured by the
+    /// database clock, so host clock skew does not affect it.
+    pub fn age(&self) -> Duration {
+        (self.claimed_at - self.created_at)
+            .to_std()
+            .unwrap_or(Duration::ZERO)
     }
 
     /// The worker's pool.

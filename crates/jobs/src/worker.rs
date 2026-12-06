@@ -225,6 +225,8 @@ async fn supervise(
             id: job.id,
             attempt: job.attempts.max(1) as u32,
             max_attempts: job.max_attempts.max(1) as u32,
+            created_at: job.created_at,
+            claimed_at: job.claimed_at,
             db: db.clone(),
         };
         let started = Instant::now();

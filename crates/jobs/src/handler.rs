@@ -227,6 +227,8 @@ mod tests {
             id: 1,
             attempt: 1,
             max_attempts: 3,
+            created_at: chrono::Utc::now(),
+            claimed_at: chrono::Utc::now(),
             db: PgPoolOptions::new()
                 .connect_lazy("postgres://localhost/none")
                 .unwrap(),
