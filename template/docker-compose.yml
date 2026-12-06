@@ -2,7 +2,7 @@
 # App chạy trên máy bằng `cargo run`, không chạy trong compose.
 # Mọi giá trị lấy từ .env (tạo bằng `bash scripts/init-env.sh`).
 # Mọi port chỉ mở trên 127.0.0.1.
-name: {{project-name}}
+name: "{{project-name}}"
 
 services:
   db:
