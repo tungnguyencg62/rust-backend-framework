@@ -5,7 +5,7 @@
 use std::sync::Arc;
 
 use chrono::Utc;
-use fw_jobs::enqueue;
+use fw_jobs::{Enqueue, enqueue, enqueue_with};
 use sqlx::PgConnection;
 use uuid::Uuid;
 
@@ -13,7 +13,7 @@ use crate::channel::{Channel, Event};
 use crate::client::CentrifugoClient;
 use crate::config::RealtimeConfig;
 use crate::error::RealtimeError;
-use crate::jobs::{DisconnectJob, PublishJob};
+use crate::jobs::{DisconnectJob, PublishJob, publish_attempts};
 use crate::token::TokenSigner;
 
 /// Cheap to clone.
@@ -94,7 +94,10 @@ impl Realtime {
         channels: &[Channel],
         event: Event,
     ) -> Result<(), RealtimeError> {
-        if !self.is_enabled() || channels.is_empty() {
+        let Some(enabled) = &self.inner else {
+            return Ok(());
+        };
+        if channels.is_empty() {
             return Ok(());
         }
         let job = PublishJob {
@@ -103,7 +106,8 @@ impl Realtime {
             event: event.name().to_string(),
             data: event.data().clone(),
         };
-        enqueue(conn, &job).await?;
+        let options = Enqueue::new().max_attempts(publish_attempts(enabled.config.event_ttl));
+        enqueue_with(conn, &job, options).await?;
         Ok(())
     }
 

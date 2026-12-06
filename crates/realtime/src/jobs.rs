@@ -11,9 +11,27 @@ use uuid::Uuid;
 use crate::client::CentrifugoError;
 use crate::realtime::Realtime;
 
-/// 1s, 2s, 4s, 8s.
+/// 1s, 2s, 4s, then 8s.
 fn short_backoff(attempt: u32) -> Duration {
     Duration::from_secs(1 << attempt.saturating_sub(1).min(3))
+}
+
+/// Upper bound for [`publish_attempts`], whatever the TTL.
+const MAX_PUBLISH_ATTEMPTS: u32 = 1_000;
+
+/// Attempts for a publish job, so that the last one starts after `event_ttl`
+/// even when the worker's jitter shortens every wait by 20%. Temporary
+/// Centrifugo failures then end with the event expiring (dropped after
+/// `REALTIME_EVENT_TTL_SECS`), never with the job dead before that.
+pub(crate) fn publish_attempts(event_ttl: Duration) -> u32 {
+    let mut waited = Duration::ZERO;
+    let mut attempt = 1;
+    while waited <= event_ttl && attempt < MAX_PUBLISH_ATTEMPTS {
+        // Shortest wait after `attempt`: backoff × 0.8.
+        waited += short_backoff(attempt) * 4 / 5;
+        attempt += 1;
+    }
+    attempt
 }
 
 fn job_error(e: CentrifugoError) -> JobError {
@@ -26,6 +44,8 @@ fn job_error(e: CentrifugoError) -> JobError {
 
 /// Outbox of `Realtime::publish`. The envelope's `ts` is the job's creation
 /// time (database clock); `id` is also the Centrifugo idempotency key.
+/// `MAX_ATTEMPTS` is a fallback: `Realtime` enqueues with
+/// [`publish_attempts`] of the configured event TTL.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PublishJob {
     pub id: Uuid,
@@ -37,7 +57,7 @@ pub struct PublishJob {
 impl Job for PublishJob {
     const NAME: &'static str = "fw.realtime.publish";
     type State = Realtime;
-    const MAX_ATTEMPTS: u32 = 5;
+    const MAX_ATTEMPTS: u32 = 13;
     const TIMEOUT: Duration = Duration::from_secs(30);
     const PRIORITY: i16 = -5;
 
@@ -110,7 +130,7 @@ pub struct DisconnectJob {
 impl Job for DisconnectJob {
     const NAME: &'static str = "fw.realtime.disconnect";
     type State = Realtime;
-    const MAX_ATTEMPTS: u32 = 5;
+    const MAX_ATTEMPTS: u32 = 10;
     const TIMEOUT: Duration = Duration::from_secs(30);
     const PRIORITY: i16 = -10;
 
@@ -148,5 +168,29 @@ mod tests {
     fn backoff_is_short() {
         let secs: Vec<u64> = (1..=6).map(|a| short_backoff(a).as_secs()).collect();
         assert_eq!(secs, [1, 2, 4, 8, 8, 8]);
+    }
+
+    /// Shortest total wait before the last attempt, with −20% jitter.
+    fn shortest_wait(attempts: u32) -> Duration {
+        (1..attempts).map(|a| short_backoff(a) * 4 / 5).sum()
+    }
+
+    #[test]
+    fn publish_attempts_outlive_the_event_ttl() {
+        let ttl = Duration::from_secs(60);
+        let n = publish_attempts(ttl);
+        assert_eq!(n, 13);
+        assert_eq!(n, PublishJob::MAX_ATTEMPTS);
+        // The last attempt always starts after the TTL, the one before may not.
+        assert!(shortest_wait(n) > ttl);
+        assert!(shortest_wait(n - 1) <= ttl);
+
+        assert_eq!(publish_attempts(Duration::from_secs(1)), 3);
+        let long = Duration::from_secs(300);
+        assert!(shortest_wait(publish_attempts(long)) > long);
+        assert_eq!(
+            publish_attempts(Duration::from_secs(86_400 * 365)),
+            MAX_PUBLISH_ATTEMPTS
+        );
     }
 }

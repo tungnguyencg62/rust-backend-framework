@@ -231,7 +231,7 @@ Lệnh này không cần DB, Redis hay GoTrue. Kết quả dạng env dùng tr�
 ## 9. Hạn chế còn lại
 
 - Không đảm bảo thứ tự event; client phải coi event là tín hiệu.
-- Job publish có 5 lượt (tổng khoảng 15 giây chờ). Centrifugo sập lâu hơn thì event chuyển `dead`, nên `REALTIME_EVENT_TTL_SECS` (60 giây) chủ yếu có tác dụng khi hàng đợi bị dồn hoặc worker không chạy. Job disconnect cũng vậy; khi đó kết nối cũ sống tới lúc connection token hết hạn (tối đa 300 giây) rồi xin token mới bị 401.
+- ~~Job publish có 5 lượt (tổng khoảng 15 giây chờ), Centrifugo sập lâu hơn thì event chuyển `dead` trước TTL.~~ **Đã sửa ở Phase 7.2**: số lượt tính theo `REALTIME_EVENT_TTL_SECS` (60 giây → 13 lượt), event luôn được thử đủ TTL rồi mới bị bỏ. Job disconnect có 10 lượt (khoảng 55 giây); Centrifugo sập lâu hơn thì kết nối cũ sống tới lúc connection token hết hạn (tối đa 300 giây) rồi xin token mới bị 401.
 - Event đi qua hàng đợi chờ tối đa `JOBS_POLL_INTERVAL_MS` (500 ms) mới được gửi.
 - Không hỗ trợ người chưa đăng nhập; sẽ thêm bằng `Namespace::public()`.
 - Framework không tự unsubscribe khi RBAC đổi; mất quyền có hiệu lực khi subscription token hết hạn hoặc khi module gọi `unsubscribe`.
