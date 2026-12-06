@@ -1042,9 +1042,11 @@ dependencies = [
  "chrono",
  "fw-kernel",
  "fw-rbac",
+ "reqwest",
  "serde",
  "serde_json",
  "thiserror",
+ "tracing",
  "uuid",
 ]
 

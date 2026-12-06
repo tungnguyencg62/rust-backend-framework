@@ -13,7 +13,9 @@ fw-kernel.workspace = true
 fw-rbac.workspace = true
 
 chrono.workspace = true
+reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
+tracing.workspace = true
 uuid.workspace = true
