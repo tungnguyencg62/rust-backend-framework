@@ -44,9 +44,9 @@ Trait `Module` cần nhắc tới kiểu của nhiều crate (`Permission` của
 
 ### Trait Module
 
-Mọi Business Module đăng ký với framework qua một trait. Module nhận `Ctx`, tự tạo state riêng và trả về `Router` đã gắn state. Không có một `AppState` chung chứa mọi thứ. Hiện `Ctx` có `db`, `redis`, `redis_guard`, `auth`, `rbac`, `rate_limiter`, `jobs`, `config`, `shutdown`; Phase 6 thêm realtime.
+Mọi Business Module đăng ký với framework qua một trait. Module nhận `Ctx`, tự tạo state riêng và trả về `Router` đã gắn state. Không có một `AppState` chung chứa mọi thứ. `Ctx` có `db`, `redis`, `redis_guard`, `auth`, `rbac`, `rate_limiter`, `jobs`, `realtime`, `config`, `shutdown`. `ctx.realtime` luôn có mặt; khi realtime tắt, mọi hàm của nó không làm gì (mục 9).
 
-Mọi method trừ `name` đều có mặc định. Phiên bản framework sau thêm method mới luôn kèm mặc định, nên module cũ vẫn biên dịch được. Bản hiện tại có `name`, `routes`, `migrations`, `permissions`, `jobs`, `schedules`, `openapi`; `channel_policies` được thêm ở Phase 6.
+Mọi method trừ `name` đều có mặc định. Phiên bản framework sau thêm method mới luôn kèm mặc định, nên module cũ vẫn biên dịch được. Bản hiện tại có `name`, `routes`, `migrations`, `permissions`, `jobs`, `schedules`, `namespaces`, `channel_policies`, `openapi`.
 
 ```rust
 trait Module: Send + Sync + 'static {
@@ -58,7 +58,6 @@ trait Module: Send + Sync + 'static {
     fn openapi(&self) -> Option<utoipa::openapi::OpenApi> { None }
     fn jobs(&self, ctx: &Ctx) -> Vec<JobHandler> { vec![] }   // ctx dùng pool của worker
     fn schedules(&self) -> Vec<Schedule> { vec![] }
-    // Phase 6:
     fn namespaces(&self) -> Vec<Namespace> { vec![] }
     fn channel_policies(&self, ctx: &Ctx) -> Vec<ChannelPolicy> { vec![] }
 }
@@ -188,7 +187,10 @@ app create-admin --email <email> [--password <password>]
 app grant-role --user-id <uuid> --role <role>
 app revoke-role --user-id <uuid> --role <role>
 app jobs list|show|retry|cancel|purge-dead   # mục 8
+app realtime config [--format env|json] [--include-secrets]   # mục 9
 ```
+
+`app realtime config` không cần DB, Redis hay GoTrue, nên chạy được trước khi dựng hạ tầng.
 
 ## 5. Authentication và Session
 
@@ -222,7 +224,7 @@ app jobs list|show|retry|cancel|purge-dead   # mục 8
 - Key Redis: `fw:revoked:sid:<session_id>`, `fw:revoked:uid:<user_id>`.
 - Admin gọi GoTrue bằng token `service_role` tự ký, sống 60 giây.
 - Route có sẵn: `GET /v1/auth/me`, `POST /v1/auth/logout`. Ban/unban qua route admin của RBAC (mục 6, quyền `fw.users:ban`) hoặc từ code qua `ctx.auth.ban_user(...)`.
-- Ngắt kết nối Centrifugo khi logout/ban sẽ được thêm ở Phase 6, khi có crate realtime.
+- Sau khi logout hoặc ban thành công, `Auth` gọi các `AuthHooks` đã đăng ký (`on_logout`, `on_ban`). Khi bật realtime, hook của `fw-realtime` ngắt kết nối Centrifugo của user (mục 9).
 
 ### Khi Redis lỗi
 

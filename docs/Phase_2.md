@@ -11,7 +11,7 @@ Tài liệu tóm tắt Phase 2: kết quả là gì, code nằm ở đâu, và m
 - `GoTrueClient` dùng chung: logout, ban, unban.
 - Route `GET /v1/auth/me` và `POST /v1/auth/logout`, có mô tả OpenAPI.
 
-Phase 2 **chưa có**: route ban/unban (cần quyền `fw.users:ban` của Phase 3), lệnh `create-admin` (Phase 3), ngắt kết nối Centrifugo khi logout/ban (Phase 6).
+Phase 2 **chưa có**: route ban/unban (cần quyền `fw.users:ban` của Phase 3), lệnh `create-admin` (Phase 3), ngắt kết nối Centrifugo khi logout/ban (Phase 6, **đã làm**, xem `Phase_6.md`).
 
 GoTrue vẫn lo đăng ký, đăng nhập và refresh. Client gọi thẳng GoTrue (`/signup`, `/token`), framework không làm proxy.
 
@@ -249,7 +249,7 @@ Ban/unban được kiểm tra bằng route tạm thêm vào ví dụ, route này
 ## 11. Hạn chế còn lại
 
 - Chưa có route ban/unban và chưa kiểm tra quyền (Phase 3).
-- Chưa ngắt WebSocket Centrifugo khi logout/ban (Phase 6).
+- Chưa ngắt WebSocket Centrifugo khi logout/ban. **Đã làm ở Phase 6**: logout ngắt bằng mã 3011, ban bằng mã 3503, xem `Phase_6.md`.
 - Chưa có unit test hay integration test; kiểm tra ở mục 10 làm thủ công.
 - `Json`, `Path`, `Query` của Axum vẫn trả lỗi dạng text (Phase 4).
 - Compose của `order-api` chưa đặt `GOTRUE_JWT_DEFAULT_GROUP_NAME`, nên claim `role` là chuỗi rỗng. Sẽ sửa khi làm compose của framework ở Phase 7.
