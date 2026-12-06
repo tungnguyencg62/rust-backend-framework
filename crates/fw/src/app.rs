@@ -120,6 +120,17 @@ impl AppBuilder {
             }
         }
 
+        // Offline commands: no database, Redis or logging needed.
+        if let Some(Command::Realtime { command }) = &cli.command {
+            return match self.realtime_command(command) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(e) => {
+                    eprintln!("{e}");
+                    ExitCode::FAILURE
+                }
+            };
+        }
+
         let config = match KernelConfig::from_env() {
             Ok(config) => config,
             Err(e) => {
@@ -148,6 +159,7 @@ impl AppBuilder {
                 self.change_role(config, user_id, &role, false).await
             }
             Command::Jobs { command } => self.jobs_command(config, command).await,
+            Command::Realtime { .. } => unreachable!("handled before loading the configuration"),
         };
 
         match result {
@@ -479,6 +491,52 @@ impl AppBuilder {
             println!("role '{role}' revoked from {user_id}");
         }
         services.pool.close().await;
+        Ok(())
+    }
+
+    /// Prints the Centrifugo configuration generated from the modules.
+    fn realtime_command(&self, command: &crate::cli::RealtimeCommand) -> Result<(), Error> {
+        use crate::cli::{ConfigFormat, RealtimeCommand};
+        use fw_realtime::centrifugo_config::{self, ConfigInput};
+
+        let RealtimeCommand::Config {
+            format,
+            include_secrets,
+        } = command;
+        self.check_modules()?;
+        let namespaces = Namespaces::new(self.namespace_declarations(), [])?;
+        let http_config = HttpConfig::from_env()?;
+        let allowed_origins = match http_config.cors.allowed_origins {
+            CorsOrigins::None => None,
+            CorsOrigins::Any => Some(vec!["*".to_string()]),
+            CorsOrigins::List(list) => Some(list),
+        };
+        let secrets = if *include_secrets {
+            Some(fw_kernel::Env::parse(|env| {
+                let secret: fw_kernel::Secret = env.required("CENTRIFUGO_TOKEN_SECRET");
+                let key: fw_kernel::Secret = env.required("CENTRIFUGO_API_KEY");
+                (secret, key)
+            })?)
+        } else {
+            None
+        };
+        let input = ConfigInput {
+            issuer: self.name,
+            allowed_origins,
+            secrets: secrets
+                .as_ref()
+                .map(|(secret, key)| (secret.expose(), key.expose())),
+        };
+        match format {
+            ConfigFormat::Env => print!("{}", centrifugo_config::to_env(&namespaces, &input)),
+            ConfigFormat::Json => {
+                let json = centrifugo_config::to_json(&namespaces, &input);
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&json).unwrap_or_default()
+                );
+            }
+        }
         Ok(())
     }
 

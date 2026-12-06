@@ -1,4 +1,4 @@
-use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
+use clap::{CommandFactory, FromArgMatches, Parser, Subcommand, ValueEnum};
 use fw_jobs::JobStatus;
 use uuid::Uuid;
 
@@ -49,6 +49,32 @@ pub enum Command {
         #[command(subcommand)]
         command: JobsCommand,
     },
+    /// Realtime (Centrifugo) helpers
+    Realtime {
+        #[command(subcommand)]
+        command: RealtimeCommand,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum RealtimeCommand {
+    /// Print the Centrifugo configuration generated from the code. Needs no
+    /// database, Redis or GoTrue.
+    Config {
+        #[arg(long, value_enum, default_value_t = ConfigFormat::Env)]
+        format: ConfigFormat,
+        /// Also print CENTRIFUGO_TOKEN_SECRET and CENTRIFUGO_API_KEY values
+        #[arg(long)]
+        include_secrets: bool,
+    },
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+pub enum ConfigFormat {
+    /// KEY=value lines, for a Docker Compose env_file
+    Env,
+    /// Centrifugo config.json
+    Json,
 }
 
 #[derive(Subcommand)]
