@@ -17,6 +17,9 @@ use fw_kernel::{
 };
 use fw_rbac::permission::{self, DeclarationError, FRAMEWORK_SOURCE};
 use fw_rbac::{ADMIN_ROLE, Permission, Rbac, RbacConfig, RbacError};
+use fw_realtime::{
+    DisconnectOnAuthEvents, NamespaceError, Namespaces, Realtime, RealtimeConfig, SetupError,
+};
 use redis::aio::ConnectionManager;
 use sqlx::PgPool;
 use tokio::task::JoinHandle;
@@ -51,6 +54,10 @@ pub enum Error {
     Jobs(#[from] RegistryError),
     #[error(transparent)]
     Schedules(#[from] ScheduleError),
+    #[error(transparent)]
+    Namespaces(#[from] NamespaceError),
+    #[error("cannot initialize realtime")]
+    Realtime(#[source] SetupError),
     #[error("GoTrue request failed")]
     GoTrue(#[source] GoTrueError),
     #[error("{0}")]
@@ -160,6 +167,7 @@ impl AppBuilder {
         let auth_config = AuthConfig::from_env()?;
         let rbac_config = RbacConfig::from_env()?;
         let http_config = HttpConfig::from_env()?;
+        let realtime_config = RealtimeConfig::from_env(self.name, &auth_config.jwt_secret)?;
         let jobs_config = if with_jobs {
             Some(JobsConfig::from_env()?)
         } else {
@@ -170,8 +178,11 @@ impl AppBuilder {
             fw_kernel::Env::parse(|env| env.or("DOCS_ENABLED", !config.env.is_production()))?;
 
         let mode = if with_jobs { "api+jobs" } else { "api" };
-        let services = self.start(config, mode, auth_config, rbac_config).await?;
+        let services = self
+            .start(config, mode, auth_config, rbac_config, realtime_config)
+            .await?;
         self.sync_permissions(&services.ctx.rbac).await?;
+        let namespaces = Arc::new(self.namespaces(&services.ctx)?);
         log_http_config(&http_config);
 
         let background = match jobs_config {
@@ -193,10 +204,25 @@ impl AppBuilder {
         for module in &self.modules {
             router = router.merge(module.routes(ctx));
         }
+        if let Some(realtime_routes) =
+            fw_realtime::routes::router(&ctx.realtime, namespaces.clone())
+        {
+            router = router.merge(realtime_routes);
+            let without_policy = namespaces.without_policy();
+            if !without_policy.is_empty() {
+                tracing::info!(namespaces = ?without_policy,
+                    "namespaces without a policy: clients cannot subscribe, server can publish");
+            }
+        }
 
         #[cfg(feature = "openapi")]
         if docs_enabled {
-            let doc = crate::docs::build(self.name, self.version, &self.modules);
+            let doc = crate::docs::build(
+                self.name,
+                self.version,
+                &self.modules,
+                ctx.realtime.is_enabled(),
+            );
             router = router.merge(crate::docs::router(doc));
             tracing::info!("API docs at /docs, document at /openapi.json");
         }
@@ -234,7 +260,10 @@ impl AppBuilder {
         let auth_config = AuthConfig::from_env()?;
         let rbac_config = RbacConfig::from_env()?;
         let jobs_config = JobsConfig::from_env()?;
-        let services = self.start(config, "jobs", auth_config, rbac_config).await?;
+        let realtime_config = RealtimeConfig::from_env(self.name, &auth_config.jwt_secret)?;
+        let services = self
+            .start(config, "jobs", auth_config, rbac_config, realtime_config)
+            .await?;
         let background = self.start_background(&services, jobs_config).await?;
         services.ctx.shutdown.cancelled().await;
         background.stop().await;
@@ -250,6 +279,7 @@ impl AppBuilder {
         mode: &'static str,
         auth_config: AuthConfig,
         rbac_config: RbacConfig,
+        realtime_config: Option<RealtimeConfig>,
     ) -> Result<Services, Error> {
         tracing::info!(
             app = self.name,
@@ -272,8 +302,16 @@ impl AppBuilder {
             .map_err(Error::Redis)?;
         // One breaker for every Redis call that has a fallback.
         let redis_guard = RedisGuard::new(redis.clone(), &config.redis);
+        let realtime = Realtime::from_config(realtime_config).map_err(Error::Realtime)?;
+        log_realtime(&realtime);
         let revocation = Arc::new(RedisRevocationStore::new(redis_guard.clone()));
-        let auth = Auth::new(auth_config, revocation).map_err(Error::Auth)?;
+        let mut auth = Auth::new(auth_config, revocation).map_err(Error::Auth)?;
+        if realtime.is_enabled() {
+            auth = auth.with_hooks(vec![Arc::new(DisconnectOnAuthEvents::new(
+                realtime.clone(),
+                pool.clone(),
+            ))]);
+        }
         let rbac = Rbac::new(pool.clone(), redis_guard.clone(), rbac_config);
         let rate_limiter = RateLimiter::new(redis_guard.clone());
 
@@ -288,6 +326,7 @@ impl AppBuilder {
             rbac,
             rate_limiter,
             jobs: Jobs::new(pool),
+            realtime,
             config: Arc::new(config),
             shutdown: shutdown_token,
         };
@@ -317,6 +356,7 @@ impl AppBuilder {
         };
         let handlers = fw_jobs::builtin::handlers(&jobs_config)
             .into_iter()
+            .chain(fw_realtime::jobs::handlers(&ctx.realtime))
             .map(|h| (FRAMEWORK_SOURCE, h))
             .chain(
                 self.modules
@@ -489,7 +529,25 @@ impl AppBuilder {
             }
         }
         permission::check_declarations(&self.permission_declarations())?;
+        Namespaces::new(self.namespace_declarations(), [])?;
         Ok(())
+    }
+
+    fn namespace_declarations(&self) -> Vec<(&'static str, fw_realtime::Namespace)> {
+        self.modules
+            .iter()
+            .flat_map(|m| m.namespaces().into_iter().map(move |n| (m.name(), n)))
+            .collect()
+    }
+
+    /// Namespaces with their policies, built from `ctx`.
+    fn namespaces(&self, ctx: &Ctx) -> Result<Namespaces, Error> {
+        let policies = self.modules.iter().flat_map(|m| {
+            m.channel_policies(ctx)
+                .into_iter()
+                .map(move |p| (m.name(), p))
+        });
+        Ok(Namespaces::new(self.namespace_declarations(), policies)?)
     }
 
     /// Framework permissions first, then every module's, as (source, permission).
@@ -522,6 +580,22 @@ impl AppBuilder {
         }
         Ok(())
     }
+}
+
+fn log_realtime(realtime: &Realtime) {
+    let Some(client) = realtime.client().cloned() else {
+        tracing::info!("realtime disabled (CENTRIFUGO_API_URL not set)");
+        return;
+    };
+    if let Some(config) = realtime.config() {
+        tracing::info!(api_url = %config.api_url, "realtime enabled");
+    }
+    // Not part of /ready: realtime down must not take the API out of rotation.
+    tokio::spawn(async move {
+        if let Err(e) = client.info().await {
+            tracing::warn!(error = %e, "Centrifugo is not reachable; realtime events will be retried");
+        }
+    });
 }
 
 fn log_http_config(config: &HttpConfig) {

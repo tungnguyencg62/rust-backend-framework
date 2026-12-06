@@ -928,6 +928,7 @@ dependencies = [
  "fw-jobs",
  "fw-kernel",
  "fw-rbac",
+ "fw-realtime",
  "redis",
  "serde",
  "serde_json",

@@ -7,6 +7,7 @@ use fw_jobs::{JobHandler, Jobs, Schedule};
 use fw_kernel::KernelConfig;
 use fw_kernel::redis::RedisGuard;
 use fw_rbac::{Permission, Rbac};
+use fw_realtime::{ChannelPolicy, Namespace, Realtime};
 use redis::aio::ConnectionManager;
 use sqlx::PgPool;
 use sqlx::migrate::Migrator;
@@ -33,6 +34,8 @@ pub struct Ctx {
     /// Enqueues jobs without a transaction. Inside a transaction use
     /// `fw::jobs::enqueue(&mut tx, &job)`.
     pub jobs: Jobs,
+    /// Publishes realtime events. Does nothing when realtime is disabled.
+    pub realtime: Realtime,
     pub config: Arc<KernelConfig>,
     /// Cancelled when the application starts shutting down. Long-running
     /// tasks started by a module should stop when it fires.
@@ -79,6 +82,20 @@ pub trait Module: Send + Sync + 'static {
     /// Recurring jobs. Their job types must be returned by
     /// [`jobs`](Module::jobs) of some module.
     fn schedules(&self) -> Vec<Schedule> {
+        Vec::new()
+    }
+
+    /// Centrifugo namespaces of the module. Static (no `Ctx`), so
+    /// `app realtime config` can generate Centrifugo's configuration without
+    /// connecting anywhere.
+    fn namespaces(&self) -> Vec<Namespace> {
+        Vec::new()
+    }
+
+    /// Who may subscribe to channels of the module's namespaces. A namespace
+    /// without a policy cannot be subscribed to by clients.
+    fn channel_policies(&self, ctx: &Ctx) -> Vec<ChannelPolicy> {
+        let _ = ctx;
         Vec::new()
     }
 
