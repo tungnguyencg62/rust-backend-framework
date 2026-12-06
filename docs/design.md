@@ -59,7 +59,8 @@ trait Module: Send + Sync + 'static {
     fn jobs(&self, ctx: &Ctx) -> Vec<JobHandler> { vec![] }   // ctx dùng pool của worker
     fn schedules(&self) -> Vec<Schedule> { vec![] }
     // Phase 6:
-    fn channel_policies(&self) -> Vec<ChannelPolicy> { vec![] }
+    fn namespaces(&self) -> Vec<Namespace> { vec![] }
+    fn channel_policies(&self, ctx: &Ctx) -> Vec<ChannelPolicy> { vec![] }
 }
 ```
 
@@ -777,52 +778,138 @@ app jobs purge-dead [--older-than-days 30]
 
 ## 9. Realtime (Centrifugo)
 
+Crate `fw-realtime`. Các chi tiết của Centrifugo v6 bên dưới đã được đối chiếu với tài liệu chính thức (server API, authentication, channel token, channels, codes, configuration).
+
+### Bật hoặc tắt
+
+Realtime là **tùy chọn**. Không đặt `CENTRIFUGO_API_URL` thì tắt:
+- Không có route `/v1/realtime/*` (404), không có trong OpenAPI.
+- `ctx.realtime.publish(...)` và các hàm khác không làm gì; lúc khởi động log một dòng `realtime disabled`.
+- Logout và ban không gọi Centrifugo.
+- Job realtime còn sót trong hàng đợi (từ lúc còn bật) chạy xong mà không gửi gì, để không nằm `pending` mãi.
+
+Có đặt `CENTRIFUGO_API_URL` thì mọi biến khác phải hợp lệ, không thì app dừng lúc khởi động.
+
 ### Kết nối
 
-- `POST /v1/realtime/token`: connection token, `sub = user_id`, sống 60 giây, ký bằng secret riêng (không dùng `JWT_SECRET`).
-- Client dùng SDK `centrifuge-js`, callback `getToken` tự xin lại token khi hết hạn.
-- Logout và ban ngắt kết nối của user.
+- `POST /v1/realtime/token` (cần đăng nhập): connection token sống `REALTIME_CONNECTION_TTL_SECS` (300 giây). Claim: `sub` = user id, `aud = "centrifugo"`, `iss` = tên app, `exp`, `iat`, và `channels = ["user:#<user_id>"]`.
+- Ký HS256 bằng `CENTRIFUGO_TOKEN_SECRET` (ít nhất 32 ký tự, **phải khác** `JWT_SECRET`, trùng thì app dừng).
+- Cấu hình Centrifugo bật kiểm tra `aud` và `iss`, nên token dành cho dịch vụ khác không dùng được ở đây (code cũ dùng `aud: "authenticated"`, trùng với token GoTrue).
+- Client dùng SDK `centrifuge-js`, callback `getToken` tự xin token mới trước khi hết hạn (Centrifugo cho 25 giây ân hạn).
 
-### Quyền subscribe
+### Channel cá nhân
 
-Hỗ trợ hai cách, **không dùng subscribe proxy**:
+- Mọi user đã đăng nhập **tự động subscribe** channel `user:#<user_id>` khi kết nối, nhờ claim `channels` (server-side subscription). Frontend không phải gọi subscribe.
+- Namespace `user` dành riêng cho framework, bật `allow_user_limited_channels` phòng khi client tự subscribe.
+- `ctx.realtime.notify_user(&mut tx, user_id, event)`.
 
-1. **User-limited channel** `ns:xxx#<user_id>`: Centrifugo tự kiểm tra, dùng cho thông báo cá nhân.
-2. **Subscription token**: `POST /v1/realtime/subscribe-token` với body `{ "channel": "posts:123" }`. Framework tìm policy theo namespace, gọi policy, cho phép thì ký token, không thì trả 403. Namespace không có policy thì **mặc định từ chối**.
+### Namespace và quyền subscribe
+
+Module khai báo namespace bằng hai method:
 
 ```rust
-fn channel_policies(&self) -> Vec<ChannelPolicy> {
-    vec![ChannelPolicy::new("posts", |ctx, principal, channel| async move {
-        let post_id: Uuid = channel.id()?;
-        let post = repo::find(&ctx.db, post_id).await?;
-        Ok(post.is_some_and(|p| p.is_public || p.author_id == principal.user_id()))
-    })]
+// Không cần Ctx: dùng được cả khi sinh cấu hình Centrifugo mà không kết nối DB.
+fn namespaces(&self) -> Vec<Namespace> {
+    vec![Namespace::new("posts"), Namespace::new("chat").presence().history(50, Duration::from_secs(600))]
+}
+
+// Policy cần state của module.
+fn channel_policies(&self, ctx: &Ctx) -> Vec<ChannelPolicy> {
+    let db = ctx.db.clone();
+    vec![
+        ChannelPolicy::new("posts", move |principal, channel| {
+            let db = db.clone();
+            async move {
+                let post_id: Uuid = channel.id().parse().map_err(|_| AppError::bad_request("bad id"))?;
+                Ok(repo::can_read(&db, post_id, principal.user_id()).await?.into())   // bool → Decision
+            }
+        }),
+        ChannelPolicy::permission("chat", perms::CHAT_READ),   // chỉ cần có permission
+    ]
 }
 ```
+
+- `POST /v1/realtime/subscribe-token` `{ "channel": "posts:123" }`: framework tìm policy theo namespace, gọi policy, cho phép thì ký subscription token (`sub`, `channel`, `aud`, `iss`, `exp` = `REALTIME_SUBSCRIPTION_TTL_SECS`, 300 giây). Không cho phép, hoặc namespace không có policy: **403**. Tên channel sai định dạng: 400.
+- Policy trả `Decision` (có `From<bool>`), để sau này thêm được `info`/`data` cho subscription mà không đổi API.
+- **Mất quyền khi đang subscribe**: mỗi lần làm mới subscription token, policy được kiểm tra lại, nên user mất quyền bị ngắt trong tối đa thời hạn token. Cần ngắt ngay thì gọi `ctx.realtime.unsubscribe(user_id, &channel)`. Framework không tự ngắt khi RBAC đổi, vì không biết hết các subscription bị ảnh hưởng.
+- Tên namespace: `[a-z][a-z0-9_]*`, ít nhất 2 ký tự, không trùng nhau, không được là `user`. Policy phải trỏ tới namespace đã khai báo. Sai thì app dừng lúc khởi động. Namespace không có policy thì client không subscribe được (chỉ server publish).
+- Tên channel: `<namespace>:<id>`, id gồm `A-Z a-z 0-9 _ - .`, tổng tối đa 255 ký tự (giới hạn mặc định của Centrifugo).
+- Không hỗ trợ người chưa đăng nhập ở bản đầu. Thêm sau bằng tùy chọn `Namespace::public()` mà không đổi API.
+
+### Cấu hình Centrifugo sinh từ code
+
+Namespace có ở cả code Rust lẫn cấu hình Centrifugo; lệch nhau thì publish lỗi `102 unknown channel`. Vì vậy cấu hình Centrifugo được **sinh từ code**:
+
+```
+app realtime config                   # biến môi trường cho Centrifugo, không có secret
+app realtime config --format json     # config.json
+app realtime config --include-secrets # thêm secret lấy từ biến môi trường hiện tại
+```
+
+- Kết quả gồm: `client.token.audience`/`issuer`, `client.allowed_origins` (lấy từ `CORS_ALLOWED_ORIGINS`), `channel.namespaces` (`user` + của mọi module, mỗi namespace có `publication_data_format: "json_object"` để Centrifugo từ chối dữ liệu không phải object JSON). Secret (`client.token.hmac_secret_key`, `http_api.key`) chỉ có khi thêm `--include-secrets`.
+- Lệnh này không cần DB, Redis hay GoTrue.
+- Option namespace có sẵn: `.presence()`, `.join_leave()` (kèm đẩy join/leave cho client), `.history(size, ttl)` (kèm `force_recovery`), và `.option("tên", json)` cho mọi option khác của Centrifugo.
+- **Presence và history mặc định tắt** ở mọi namespace.
+
+### Message
+
+Mọi message có cùng envelope:
+
+```json
+{ "id": "0193...", "event": "posts.updated", "ts": "2026-12-06T03:00:00Z", "data": { "post_id": "..." } }
+```
+
+- `event`: tên loại event, `<module>.<việc>`. `data`: dữ liệu của module.
+- `id`: UUID v7, dùng làm `idempotency_key` khi gửi tới Centrifugo (Centrifugo bỏ bản trùng trong 5 phút, theo từng channel).
+- `ts`: thời điểm tạo event, theo `now()` của Postgres (với `publish_now` là đồng hồ của app).
 
 ### Publish
 
 ```rust
-// Qua outbox, đảm bảo gửi: event gắn với thay đổi dữ liệu.
-realtime::publish(&mut tx, "posts:123", json!({ /* ... */ })).await?;
+// Qua outbox: ghi trong transaction, job fw.realtime.publish gửi sau khi commit.
+ctx.realtime.publish(&mut tx, &Channel::new("posts", post_id)?, Event::new("posts.updated", json!({ ... }))?).await?;
+ctx.realtime.publish_many(&mut tx, &channels, event).await?;      // một job, API broadcast
+ctx.realtime.notify_user(&mut tx, user_id, event).await?;         // channel user:#<user_id>
 
-// Gửi ngay, không đảm bảo: thông tin tạm thời như "đang gõ...".
-state.realtime.publish_now("posts:123", json!({ /* ... */ })).await?;
-
-// Thông báo cá nhân, channel "user:#<user_id>".
-realtime::notify_user(&mut tx, user_id, json!({ /* ... */ })).await?;
+// Gửi ngay, không qua outbox, không đảm bảo: thông tin tạm thời như "đang gõ...".
+ctx.realtime.publish_now(&channel, event).await?;                 // trả Result để nơi gọi tự quyết định
 ```
 
-- Outbox là job có sẵn `fw.realtime.publish`, payload `{ channel, data }`. Không còn JOIN vào bảng nghiệp vụ.
-- Client **không** được publish trực tiếp lên Centrifugo. Mọi hành động đi qua REST API.
+- **Không đảm bảo thứ tự**: event có thể đến sai thứ tự khi một event phải thử lại. Client coi event là **tín hiệu** có thay đổi và tải lại dữ liệu qua REST khi cần; dùng `ts` để bỏ event cũ hơn dữ liệu đang có.
+- **Hạn sống**: event chưa gửi được sau `REALTIME_EVENT_TTL_SECS` (60 giây) kể từ lúc tạo thì bị bỏ, log `warn`. Tuổi event tính bằng đồng hồ Postgres.
+- Job `fw.realtime.publish`: ưu tiên −5 (trước job thường), 5 lượt, backoff 1s, 2s, 4s, 8s. Lỗi tạm thời của Centrifugo (mạng, 5xx, mã 100/111, `temporary`) thì thử lại; lỗi do dữ liệu (`102 unknown channel`, `107 bad request`) thì `dead`.
+- Client **không** được publish trực tiếp lên Centrifugo (mặc định của Centrifugo, framework giữ nguyên). Mọi hành động đi qua REST API.
 
-### Cấu hình Centrifugo
+### Logout và ban
 
-- Namespace khai báo trong config Centrifugo. Template có sẵn namespace `user`. Tài liệu hướng dẫn thêm namespace khi tạo module.
-- **Presence và history mặc định tắt** ở mọi namespace. App nào cần thì bật cho namespace của mình (`presence`, `history_size`, `history_ttl`).
-- `allowed_origins` lấy từ biến môi trường, mặc định chỉ `localhost` khi dev.
-- Bỏ bước `envsubst` thủ công, truyền cấu hình qua biến môi trường của Centrifugo v6. **[CẦN XÁC MINH]** tên biến chính xác.
-- Log cảnh báo nếu module đăng ký policy cho namespace mà Centrifugo không có. **[CẦN XÁC MINH]** Centrifugo có API cho việc này không.
+| | Logout | Ban |
+|---|---|---|
+| Gọi Centrifugo | `disconnect` mọi kết nối của user | `disconnect` mọi kết nối của user |
+| Mã | 3011 (client kết nối lại) | 3503 (client không kết nối lại) |
+| Kết quả | Thiết bị khác tự kết nối lại ngay; thiết bị vừa logout xin token mới bị 401 nên dừng | Không thiết bị nào kết nối lại |
+
+- Gọi qua job `fw.realtime.disconnect` (ưu tiên −10, có thử lại), nên Centrifugo lỗi thì logout vẫn thành công.
+- `fw-auth` chỉ phát sự kiện qua trait `AuthHooks` (`on_logout`, `on_ban`); `fw-realtime` cài trait này, crate `fw` nối hai bên. `fw-auth` không phụ thuộc `fw-realtime`.
+
+### Client HTTP tới Centrifugo
+
+- Một `reqwest::Client` dùng chung, timeout `CENTRIFUGO_API_TIMEOUT_SECS` (3 giây).
+- Circuit breaker riêng (dùng lại `Breaker` của kernel), ngưỡng `CENTRIFUGO_BREAKER_FAILURES` (5) và `CENTRIFUGO_BREAKER_COOLDOWN_SECS` (5): Centrifugo sập thì `publish_now` lỗi ngay, job thử lại theo backoff.
+- `/ready` **không** kiểm tra Centrifugo: realtime lỗi không nên khiến load balancer gỡ cả API. Lúc khởi động, gọi API `info`; lỗi thì log `warn`.
+
+### Biến môi trường
+
+| Biến | Mặc định |
+|---|---|
+| `CENTRIFUGO_API_URL` | không đặt = realtime tắt; ví dụ `http://centrifugo:8000` |
+| `CENTRIFUGO_API_KEY` | bắt buộc khi bật |
+| `CENTRIFUGO_TOKEN_SECRET` | bắt buộc khi bật, ≥ 32 ký tự, khác `JWT_SECRET` |
+| `CENTRIFUGO_API_TIMEOUT_SECS` | `3` |
+| `CENTRIFUGO_BREAKER_FAILURES` | `5` |
+| `CENTRIFUGO_BREAKER_COOLDOWN_SECS` | `5` |
+| `REALTIME_CONNECTION_TTL_SECS` | `300` |
+| `REALTIME_SUBSCRIPTION_TTL_SECS` | `300` |
+| `REALTIME_EVENT_TTL_SECS` | `60` |
 
 ## 10. File Storage (giữ chỗ)
 
