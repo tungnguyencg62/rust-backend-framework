@@ -135,7 +135,9 @@ Không cần realtime thì xóa `CENTRIFUGO_API_URL` khỏi `.env`; các lệnh 
 
 ## Thêm module mới
 
-1. Chép `modules/notes` thành `modules/<tên>`, đổi `name` trong `Cargo.toml` của module và tên bảng, permission (`<tên>:...`), namespace, job (`<tên>.…`).
+Hướng dẫn đầy đủ (file nào làm gì, sửa module, thêm module): [docs/module.md](https://github.com/tungnguyencg62/rust-backend-framework/blob/main/docs/module.md) của framework. Tóm tắt:
+
+1. Chép `modules/notes` thành `modules/<tên>` và **xóa các file trong `modules/<tên>/migrations/`** (giữ lại thì trùng version với notes, app dừng). Đổi `name` trong `Cargo.toml` của module, tên `struct ...Module` và `fn name()`, tên bảng, permission (`<tên>:...`), namespace, job (`<tên>.…`), đường dẫn route, tên rate limit.
 2. Migration mới đặt trong `modules/<tên>/migrations/`, tên `<YYYYMMDDHHMMSS>_<mô tả>.up.sql` và `.down.sql`. Version không được trùng giữa các module.
 3. Thêm `<tên> = { path = "modules/<tên>" }` vào `[workspace.dependencies]` của `Cargo.toml` gốc, `<tên>.workspace = true` vào `app/Cargo.toml`, và `.module(<tên>::<Tên>Module)` vào `app/src/main.rs`.
 4. Module có namespace realtime thì sinh lại cấu hình Centrifugo (mục dưới).
