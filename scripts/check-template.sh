@@ -23,6 +23,13 @@ else
     trap 'rm -rf "$out"' EXIT
 fi
 
+# Cargo reads every Cargo.toml of the framework's git checkout, template
+# included: a placeholder there shows up as an error in every project.
+if grep -rl --include=Cargo.toml '{{' "$root/template"; then
+    echo "placeholders in a template Cargo.toml: rename it to Cargo.toml.liquid" >&2
+    exit 1
+fi
+
 command -v cargo-generate >/dev/null || {
     echo "cargo-generate not found: cargo install cargo-generate" >&2
     exit 1
