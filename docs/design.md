@@ -1117,4 +1117,6 @@ File `docker-compose.yml` nằm trong template (dự án sinh ra có sẵn). Cá
 | 4.5 | Redis: `RedisGuard` (timeout chung + circuit breaker), key/script theo quy tắc Cluster, bỏ Lua ở RBAC; rate limit Sliding Window + Token Bucket (GCRA) |
 | 5 | Jobs: queue, retry, dead, cron, worker, CLI `jobs` |
 | 6 | Realtime: outbox, subscription token, channel policy, config Centrifugo |
-| 7 | Storage giữ chỗ, template app + module mẫu `notes`, tài liệu, test tích hợp |
+| 7 | Storage giữ chỗ, số lượt publish theo TTL, template app + module mẫu `notes`, docker-compose + một `.env`, test end-to-end, tài liệu. Phát hành `v0.1.0` |
+
+Phase 0–7 đã xong; nhật ký từng phase nằm trong `docs/Phase_N.md`.
