@@ -4,7 +4,7 @@ Tài liệu này giải thích template hoạt động thế nào, cách thử n
 
 ## 1. Template là gì
 
-Thư mục `template/` của repo này là **khung của một dự án mới**: workspace Cargo, `app/src/main.rs`, module mẫu `notes`, `docker-compose.yml`, `.env.example`, script tạo `.env`. Nó không phải một phần của framework và không được build cùng framework.
+Thư mục `template/` của repo này là **khung của một dự án mới**: workspace Cargo, `app/src/main.rs`, module mẫu `notes`, `docker-compose.yml`, `.env.example`, script tạo `.env`. Những gì dự án sinh ra có sẵn (port, URL, phân quyền, job, realtime...) được liệt kê trong `template/docs/built-in.md`, file này cũng được chép vào mọi dự án. Nó không phải một phần của framework và không được build cùng framework.
 
 [cargo-generate](https://github.com/cargo-generate/cargo-generate) là công cụ chép thư mục đó thành một dự án mới và thay các placeholder:
 

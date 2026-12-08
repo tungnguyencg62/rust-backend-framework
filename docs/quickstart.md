@@ -107,6 +107,7 @@ docker compose down -v    # dừng và xóa dữ liệu (DB làm lại từ đ�
 
 | Tài liệu | Nội dung |
 |---|---|
+| `docs/built-in.md` của dự án (bản gốc: [template/docs/built-in.md](../template/docs/built-in.md)) | Dự án có sẵn những gì: port, URL, phân quyền, middleware, job, realtime, database, CLI |
 | [module.md](module.md) | Cấu trúc một module, luồng request và job, sửa và thêm module |
 | [fw.md](fw.md) | Framework khởi động thế nào, gọi module lúc nào |
 | [template.md](template.md) | cargo-generate, tag phiên bản, nâng cấp framework |

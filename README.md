@@ -73,6 +73,7 @@ examples/        # dự án cũ order-api, chỉ để tham khảo
 | Tài liệu | Dành cho |
 |---|---|
 | [quickstart.md](docs/quickstart.md) | Tạo và chạy dự án đầu tiên |
+| [template/docs/built-in.md](template/docs/built-in.md) | Dự án mới có sẵn những gì: port, URL, phân quyền, middleware, job, realtime, database, CLI |
 | [module.md](docs/module.md) | Viết module: file nào làm gì, luồng request và job, sửa và thêm module |
 | [template.md](docs/template.md) | cargo-generate, tạo tag phiên bản, nâng cấp framework |
 | [fw.md](docs/fw.md) | Bên trong crate `fw`: khởi động, gọi module, chạy example để kiểm tra |

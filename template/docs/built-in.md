@@ -1,0 +1,264 @@
+# Có sẵn trong dự án
+
+`app/src/main.rs` chỉ có vài dòng vì gần như mọi thứ chạy bên trong `.run()`, tức code của framework. Module `modules/notes` chỉ là phần nghiệp vụ mẫu. Tài liệu này liệt kê những gì dự án vừa tạo đã có mà không cần viết code: dịch vụ và port, URL, đăng nhập, phân quyền, middleware, Redis, rate limit, job, realtime, database, CLI. Các phần có sẵn được bật và chỉnh bằng `.env`.
+
+Tài liệu khác:
+- `README.md` của dự án: cách chạy, thử API, thêm module.
+- [docs/module.md](https://github.com/tungnguyencg62/rust-backend-framework/blob/main/docs/module.md) của framework: file nào trong module làm gì.
+- [docs/design.md](https://github.com/tungnguyencg62/rust-backend-framework/blob/main/docs/design.md) của framework: mọi quyết định thiết kế, mọi biến môi trường.
+
+## 1. Dịch vụ và port
+
+Không phải mọi thứ đều đi qua Axum. Frontend gọi **3 địa chỉ**; Postgres và Redis chỉ có app (và GoTrue, Adminer) kết nối tới.
+
+```mermaid
+flowchart LR
+    FE["Frontend / curl"]
+    subgraph docker["docker compose (127.0.0.1)"]
+        G["GoTrue :9999<br/>đăng ký, đăng nhập"]
+        C["Centrifugo :8000<br/>WebSocket"]
+        P[("Postgres :5432")]
+        R[("Redis :6379")]
+        AD["Adminer :8081"]
+    end
+    A["App Axum :3000<br/>(cargo run)"]
+    FE -->|"signup, token, refresh"| G
+    FE -->|"REST API"| A
+    FE -->|"ws://.../connection/websocket"| C
+    A -->|"kiểm tra JWT bằng JWT_SECRET;<br/>gọi GoTrue khi logout, ban, create-admin"| G
+    A -->|"publish, disconnect"| C
+    A --> P
+    A --> R
+    G --> P
+    AD --> P
+```
+
+| Port | Dịch vụ | Ai gọi | Để làm gì |
+|---|---|---|---|
+| **3000** | App (Axum), chạy bằng `cargo run` | Frontend | Mọi API nghiệp vụ, thông tin user, admin, xin token realtime |
+| **9999** | GoTrue | Frontend | `POST /signup`, `POST /token?grant_type=password` (đăng nhập), `POST /token?grant_type=refresh_token` |
+| **8000** | Centrifugo | Frontend (WebSocket), app (HTTP API) | Nhận event realtime: `ws://127.0.0.1:8000/connection/websocket` |
+| 5432 | Postgres | App, GoTrue, Adminer | Dữ liệu |
+| 6379 | Redis | Chỉ app | Token bị thu hồi, cache quyền, bộ đếm rate limit |
+| 8081 | Adminer | Bạn (trình duyệt) | Xem DB khi dev: server `db`, user `app_user`, database `app`, mật khẩu `APP_DB_PASSWORD` trong `.env` |
+
+- Port của app đổi bằng `PORT` trong `.env`. Port của các container đổi trong `docker-compose.yml` (mục `ports`); đổi port GoTrue, Redis, Centrifugo thì sửa luôn `GOTRUE_URL`, `REDIS_URL`, `CENTRIFUGO_API_URL` trong `.env`.
+- Mọi port chỉ mở trên `127.0.0.1`: máy khác trong mạng không gọi được.
+- Ở production, thường đặt một reverse proxy (nginx, Caddy) để gom về một domain, ví dụ `/auth/*` → GoTrue, `/connection/*` → Centrifugo, còn lại → app. Dự án chưa có phần này.
+
+## 2. URL có sẵn của app (port 3000)
+
+| URL | Từ đâu | Ai được gọi |
+|---|---|---|
+| `GET /health` | framework | Mọi người. Process còn sống |
+| `GET /ready` | framework | Mọi người. DB và Redis trả lời được |
+| `GET /docs`, `GET /openapi.json` | framework | Mọi người. Swagger UI; chỉ có khi `DOCS_ENABLED` (mặc định bật khi `APP_ENV=development`) |
+| `GET /v1/auth/me` | framework | Đã đăng nhập. Thông tin user từ token |
+| `POST /v1/auth/logout` | framework | Đã đăng nhập. Kết thúc phiên hiện tại |
+| `GET /v1/auth/me/access` | framework | Đã đăng nhập. Role và permission của mình |
+| `GET /v1/admin/permissions` | framework | `fw.roles:manage` |
+| `GET, POST /v1/admin/roles` | framework | `fw.roles:manage` |
+| `GET, DELETE /v1/admin/roles/{name}` | framework | `fw.roles:manage` |
+| `PUT /v1/admin/roles/{name}/permissions` | framework | `fw.roles:manage` |
+| `GET /v1/admin/users/{id}/roles` | framework | `fw.roles:manage` |
+| `PUT, DELETE /v1/admin/users/{id}/roles/{name}` | framework | `fw.roles:manage` |
+| `POST /v1/admin/users/{id}/ban`, `/unban` | framework | `fw.users:ban` |
+| `POST /v1/realtime/token` | framework | Đã đăng nhập. Token kết nối WebSocket; chỉ có khi `.env` có `CENTRIFUGO_API_URL` |
+| `POST /v1/realtime/subscribe-token` | framework | Đã đăng nhập. Token subscribe một channel; như trên |
+| `GET, POST /v1/notes` | module notes | Đã đăng nhập. Danh sách note của mình (cursor), tạo note |
+| `GET /v1/notes/by-page` | module notes | Đã đăng nhập. Danh sách theo số trang |
+| `GET, PATCH, DELETE /v1/notes/{id}` | module notes | Chủ note, hoặc người có `notes:manage` |
+
+- Role `admin` có mọi quyền, nên admin tạo bằng `cargo run -- create-admin` gọi được mọi route.
+- Mọi lỗi có cùng dạng JSON: `{"error": {"code": "...", "message": "...", "details": [...], "request_id": "..."}}`.
+- Thử từng route: http://127.0.0.1:3000/docs, bấm **Authorize**, dán access token.
+
+## 3. Đăng nhập (GoTrue)
+
+```mermaid
+sequenceDiagram
+    participant FE as Frontend
+    participant G as GoTrue :9999
+    participant A as App :3000
+    FE->>G: POST /signup {email, password}
+    FE->>G: POST /token?grant_type=password
+    G-->>FE: access_token (JWT, 5 phút), refresh_token
+    FE->>A: GET /v1/notes, Authorization: Bearer <access_token>
+    A->>A: kiểm tra chữ ký JWT bằng JWT_SECRET, kiểm tra danh sách thu hồi (Redis)
+    A-->>FE: 200
+    FE->>G: POST /token?grant_type=refresh_token (trước khi hết 5 phút)
+    FE->>A: POST /v1/auth/logout
+    A->>G: logout phiên này
+```
+
+- App không gọi GoTrue ở mỗi request: nó tự kiểm tra JWT bằng `JWT_SECRET`, cùng secret với GoTrue (cả hai lấy từ `.env`).
+- App gọi GoTrue khi logout, ban/unban và `create-admin`.
+- Email: `GOTRUE_MAILER_AUTOCONFIRM=true`, tài khoản được xác nhận ngay khi đăng ký. Chưa cấu hình SMTP, nên các chức năng gửi email của GoTrue (quên mật khẩu, magic link) chưa dùng được.
+
+## 4. Phân quyền
+
+| Role | Có quyền gì | Ai có |
+|---|---|---|
+| `admin` | Mọi quyền | User tạo bằng `create-admin`, hoặc được `grant-role --role admin` |
+| `member` | Permission đánh dấu `granted_to_member` | Mọi user đã đăng nhập (ngầm định, không cần gán) |
+| Role tự tạo | Permission admin chọn | Admin gán qua `/v1/admin/...` hoặc `cargo run -- grant-role` |
+
+| Permission | Của | `member` có sẵn |
+|---|---|---|
+| `fw.roles:manage` | framework | Không |
+| `fw.users:ban` | framework | Không |
+| `notes:create`, `notes:update`, `notes:delete` | notes | Có (chỉ với note của mình) |
+| `notes:manage` | notes | Không (đọc, sửa, xóa mọi note) |
+
+- Lúc khởi động, framework ghi mọi permission khai báo trong code vào bảng `fw.permissions`.
+- Framework kiểm tra permission; module tự kiểm tra quyền sở hữu (`notes/src/application.rs`).
+- Quyền của user được cache trong Redis 60 giây (`RBAC_CACHE_TTL_SECS`) và bị xóa ngay khi role hoặc permission đổi.
+
+## 5. Middleware
+
+Mọi request đi qua các lớp này, thứ tự từ ngoài vào:
+
+| Lớp | Mặc định | Chỉnh bằng (`.env`) |
+|---|---|---|
+| Request id (`x-request-id`), access log, bắt panic thành 500 | Luôn bật | `RUST_LOG`, `LOG_FORMAT` (`pretty` hoặc `json`) |
+| CORS | Cho phép `http://localhost:5173` | `CORS_ALLOWED_ORIGINS` (cách nhau bằng dấu phẩy, `*`, hoặc để trống để tắt) |
+| Rate limit toàn cục theo IP | **Tắt** | `RATE_LIMIT_PER_MINUTE` (vd `600`), `RATE_LIMIT_BURST` (`>0`: Token Bucket) |
+| Timeout | 30 giây | `HTTP_REQUEST_TIMEOUT_SECS` (`0` để tắt) |
+| Giới hạn body | 2 MiB | `HTTP_BODY_LIMIT_BYTES` |
+| Kiểm tra token, quyền | Khi handler cần (`AuthUser`, `Principal`) | `JWT_*`, `AUTH_REVOCATION_FAIL_MODE` |
+| 404, 405 dạng JSON | Luôn bật | |
+
+Sau reverse proxy, đặt `TRUSTED_PROXY_HOPS` để rate limit theo IP thật của client.
+
+## 6. Redis
+
+| Dùng cho | Key | Redis lỗi thì |
+|---|---|---|
+| Token bị thu hồi (logout, ban) | `fw:revoked:*` | Mặc định cho qua (`AUTH_REVOCATION_FAIL_MODE=open`); `closed` thì trả 503 |
+| Cache quyền | `fw:rbac:*` | Đọc thẳng từ DB |
+| Bộ đếm rate limit | `fw:rl:*` | Cho qua |
+
+Redis không chứa dữ liệu chính; mất dữ liệu Redis không mất gì quan trọng. Mọi lệnh có timeout 50 ms và một circuit breaker: Redis treo thì app bỏ qua Redis ngay, không làm chậm request.
+
+## 7. Rate limit
+
+| Ở đâu | Giới hạn | Kiểu |
+|---|---|---|
+| Toàn bộ app | Tắt (bật bằng `RATE_LIMIT_PER_MINUTE`) | Theo IP |
+| Route `/v1/notes...` | 120 request/phút/IP | Sliding Window (`notes/src/http.rs`: `RateLimit::per_minute("notes.api", 120)`) |
+
+Vượt giới hạn: `429 rate_limited` kèm header `Retry-After`. Giới hạn theo user (ví dụ tạo tối đa 10 note/phút) viết trong handler:
+
+```rust
+s.limiter.check("notes.create", principal.user_id(), Quota::per_minute(10).burst(3)).await?;
+```
+
+(`limiter` lấy từ `ctx.rate_limiter` khi tạo state của module; example `minimal` của framework có ví dụ đầy đủ.)
+
+## 8. Job nền
+
+`cargo run` chạy API, worker và bộ lập lịch cron trong cùng một process. Job lưu trong bảng `fw.jobs` (Postgres), được đẩy trong cùng transaction với dữ liệu.
+
+| Job | Từ đâu | Khi nào |
+|---|---|---|
+| `fw.jobs.cleanup` | framework | Mỗi giờ (cron): xóa job đã xong lâu |
+| `fw.realtime.publish` | framework | Mỗi lần code gửi event realtime |
+| `fw.realtime.disconnect` | framework | Khi logout, ban: ngắt WebSocket |
+| `notes.count_words` | notes | Sau khi tạo hoặc sửa note: điền `word_count` |
+
+- Lỗi thì thử lại với backoff (mặc định 10 lượt), hết lượt thì `dead`.
+- Xem: `cargo run -- jobs list`, `jobs list --status dead`, `jobs show <id>`; chạy lại: `jobs retry <id>`.
+- Chạy tách: `cargo run -- serve --no-jobs` (chỉ API) và `cargo run -- worker` (chỉ job).
+- Chỉnh: `JOBS_CONCURRENCY` (số job chạy cùng lúc, mặc định 4), `JOBS_DB_MAX_CONNECTIONS` (pool riêng của worker, mặc định `JOBS_CONCURRENCY + 2`).
+
+## 9. Realtime (Centrifugo)
+
+Bật vì `.env` có `CENTRIFUGO_API_URL`. Xóa dòng đó thì tắt: không có route `/v1/realtime/*`, code gửi event không làm gì.
+
+| Channel | Ai nhận | Event của notes |
+|---|---|---|
+| `user:#<user_id>` | Mọi thiết bị của user đó, tự subscribe khi kết nối | `notes.changed {id, action}` khi tạo, sửa, xóa note |
+| `notes:<note_id>` | Ai subscribe và đọc được note (policy trong `notes/src/lib.rs`) | `notes.word_counted {id, word_count}` |
+
+```mermaid
+sequenceDiagram
+    participant FE as Frontend
+    participant A as App :3000
+    participant C as Centrifugo :8000
+    FE->>A: POST /v1/realtime/token
+    A-->>FE: token kết nối (5 phút)
+    FE->>C: WebSocket connect(token) → tự subscribe user:#<id>
+    FE->>A: POST /v1/realtime/subscribe-token {channel: "notes:<id>"}
+    A-->>FE: token subscribe (hoặc 403)
+    FE->>C: subscribe("notes:<id>", token)
+    A->>C: (job) publish event
+    C-->>FE: {id, event, ts, data}
+```
+
+- Logout ngắt mọi WebSocket của user với mã 3011 (client tự kết nối lại, thiết bị vừa logout bị từ chối); ban ngắt với mã 3503 (không kết nối lại).
+- Event là tín hiệu có thay đổi, không đảm bảo thứ tự: khi nhận thì tải lại dữ liệu qua REST.
+- Cấu hình namespace của Centrifugo nằm trong `docker/centrifugo/centrifugo.env`, sinh từ code bằng `cargo run -- realtime config > docker/centrifugo/centrifugo.env`. Chạy lại khi thêm namespace hoặc đổi `CORS_ALLOWED_ORIGINS`.
+
+## 10. Database
+
+```
+Postgres
+├── database "postgres", schema "auth"   ← GoTrue (user, mật khẩu). App không đọc được
+└── database "app"                       ← App, user app_user
+    ├── schema "fw"                      ← framework
+    │   ├── _sqlx_migrations             # migration đã chạy (của framework và mọi module)
+    │   ├── roles, permissions, role_permissions, user_roles
+    │   └── jobs, cron_state
+    └── schema "public"                  ← module
+        └── notes
+```
+
+- Migration của framework và mọi module chạy tự động lúc `cargo run` (tắt bằng `DB_MIGRATE_ON_START=false`, rồi chạy riêng `cargo run -- migrate`).
+- Bảng của module không có foreign key tới user của GoTrue (khác database); `owner_id` chỉ là UUID.
+
+## 11. Lệnh CLI
+
+| Lệnh | Làm gì |
+|---|---|
+| `cargo run` | = `serve`: API + worker + cron |
+| `cargo run -- serve --no-jobs` | Chỉ API |
+| `cargo run -- worker` | Chỉ worker và cron |
+| `cargo run -- migrate` | Chạy migration rồi thoát |
+| `cargo run -- create-admin --email <email>` | Tạo user trong GoTrue và gán role `admin` (mật khẩu nhập từ bàn phím) |
+| `cargo run -- grant-role --user-id <uuid> --role <role>` | Gán role |
+| `cargo run -- revoke-role --user-id <uuid> --role <role>` | Bỏ role |
+| `cargo run -- jobs list\|show\|retry\|cancel\|purge-dead` | Xem và sửa hàng đợi job |
+| `cargo run -- realtime config` | In cấu hình Centrifugo sinh từ code (không cần DB) |
+
+## 12. Biến môi trường trong `.env`
+
+| Nhóm | Biến | Ghi chú |
+|---|---|---|
+| Secret (do `scripts/init-env.sh` sinh) | `POSTGRES_PASSWORD`, `AUTH_DB_PASSWORD`, `APP_DB_PASSWORD`, `JWT_SECRET`, `REDIS_PASSWORD`, `CENTRIFUGO_API_KEY`, `CENTRIFUGO_TOKEN_SECRET` | Dùng chung cho compose và app |
+| App | `APP_ENV`, `HOST`, `PORT` | `development`, `127.0.0.1`, `3000` |
+| Kết nối | `DATABASE_URL`, `REDIS_URL`, `GOTRUE_URL`, `CENTRIFUGO_API_URL` | Địa chỉ `127.0.0.1` vì app chạy trên máy |
+| HTTP | `CORS_ALLOWED_ORIGINS` | Centrifugo dùng cùng giá trị |
+
+Mọi biến khác có giá trị mặc định (bảng đầy đủ trong `docs/design.md` của framework); thêm vào `.env` khi cần đổi.
+
+## 13. Chưa có
+
+- Gửi email (SMTP cho GoTrue).
+- Lưu file: framework chỉ có trait `Storage`, chưa có implementation.
+- Dockerfile cho app; reverse proxy gom một domain.
+- CI.
+
+## 14. Xem nhanh khi chạy
+
+Log lúc `cargo run` khởi động cho biết những gì đang bật:
+
+```
+starting app="shop-api" mode="api+jobs" modules=["notes"]
+database migrations up to date known=3
+realtime enabled api_url=http://127.0.0.1:8000
+permissions synchronized declared=6 new=["fw.users:ban", "fw.roles:manage", "notes:create", ...]
+http settings cors="http://localhost:5173" rate_limit_per_minute=0 ... body_limit_bytes=2097152
+job worker started concurrency=4 jobs=["fw.jobs.cleanup", "fw.realtime.disconnect", "fw.realtime.publish", "notes.count_words"]
+API docs at /docs, document at /openapi.json
+http server listening addr=127.0.0.1:3000
+```

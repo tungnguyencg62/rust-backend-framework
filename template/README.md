@@ -2,6 +2,8 @@
 
 Ứng dụng REST API tạo từ template của [rust-backend-framework](https://github.com/tungnguyencg62/rust-backend-framework). Có sẵn đăng nhập (GoTrue), phân quyền, background job, realtime (Centrifugo) và module mẫu `notes`.
 
+**Dự án đã có sẵn những gì** (dịch vụ và port, mọi URL, phân quyền, middleware, Redis, rate limit, job, realtime, database, CLI): [docs/built-in.md](docs/built-in.md).
+
 ## Cần cài
 
 - Rust 1.94 trở lên (`rustup update`)
@@ -119,6 +121,7 @@ Không cần realtime thì xóa `CENTRIFUGO_API_URL` khỏi `.env`; các lệnh 
 │   ├── postgres/init/    # tạo database "app" và user (chạy một lần)
 │   └── centrifugo/centrifugo.env   # sinh từ code, xem bên dưới
 ├── scripts/init-env.sh
+├── docs/built-in.md      # những gì framework có sẵn
 ├── app/src/main.rs       # đăng ký các module
 └── modules/
     └── notes/            # module mẫu
