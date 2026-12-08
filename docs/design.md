@@ -1061,8 +1061,19 @@ my-app/
 - `#[sqlx::test]` cho test có DB, mỗi test có database tạm riêng. Repository được test bằng DB thật, không mock.
 - Tầng `domain` test thuần, không cần DB.
 - Mock qua trait cho dịch vụ bên ngoài: Redis (`RevocationStore`), Centrifugo, GoTrue.
-- Crate `testing` cung cấp hàm tạo JWT giả, tạo `Principal` với permission tùy ý.
-- Test tích hợp chạy với docker-compose.
+- Crate `testing` cung cấp `MemoryStorage`; sau này thêm hàm tạo JWT giả, tạo `Principal` với permission tùy ý.
+
+### Test tích hợp (end-to-end)
+
+Kiểm tra framework qua HTTP và WebSocket thật, với Postgres, GoTrue, Redis và Centrifugo thật, giống các bảng kiểm tra thủ công của từng Phase.
+
+- Crate riêng `tests/e2e` (`fw-e2e`, không phát hành), là member của workspace. Dùng `reqwest` và `tokio-tungstenite` (client WebSocket theo giao thức JSON của Centrifugo).
+- Đối tượng test: example `minimal` (`crates/fw/examples/minimal`), vì nó dùng mọi tính năng của framework. Template được kiểm tra riêng bằng `scripts/check-template.sh`.
+- `scripts/e2e.sh` làm mọi bước: dựng hạ tầng bằng `scripts/dev-stack.sh` (compose của template, project và thư mục riêng `target/e2e-stack`), tạo admin, chạy example, chạy test, dừng app và xóa container (giữ lại bằng `--keep`).
+- Test đọc địa chỉ từ biến `E2E_*`. Không có `E2E_API_URL` thì test bỏ qua và in một dòng, nên `cargo test --workspace` vẫn chạy được mà không cần Docker. `scripts/e2e.sh` đặt `E2E_REQUIRED=1`: thiếu biến thì test lỗi, không bỏ qua âm thầm.
+- Mỗi test tự đăng ký user riêng (email ngẫu nhiên), nên các test chạy song song và không phụ thuộc thứ tự.
+- Không dùng testcontainers: phải dựng Postgres kèm init script, GoTrue, Redis, Centrifugo từ code Rust, phức tạp và chậm hơn nhiều.
+- Chưa có `#[sqlx::test]` cho tầng SQL; thêm khi cần.
 
 ## 13. Docker Compose
 
