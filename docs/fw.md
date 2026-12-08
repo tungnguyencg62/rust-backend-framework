@@ -200,6 +200,16 @@ cargo test --workspace --all-features                                  # unit te
 
 Đổi API của framework mà quên sửa example thì hai lệnh này báo lỗi. Script commit chạy cả hai.
 
+### Test end-to-end (tự động)
+
+```sh
+bash scripts/e2e.sh                  # khoảng 1 phút khi đã build: dựng hạ tầng, chạy example, chạy test, dọn
+bash scripts/e2e.sh -- --test realtime   # chỉ một file test
+bash scripts/e2e.sh --keep           # giữ container và log của app để xem khi test lỗi
+```
+
+Test nằm trong `tests/e2e/tests/` (`auth.rs`, `rbac.rs`, `http.rs`, `jobs.rs`, `realtime.rs`), gọi example qua HTTP và Centrifugo qua WebSocket. Script dùng stack riêng `STACK=e2e` (`target/e2e-stack`), không đụng tới dữ liệu của `dev-stack`, nhưng dùng cùng các port nên phải tắt `dev-stack` trước. Thêm test mới: viết `#[tokio::test]` bắt đầu bằng `let Some(env) = fw_e2e::env() else { return };`, tạo user riêng bằng `env.new_user(...)`.
+
 ### Chạy với dịch vụ thật
 
 `scripts/dev-stack.sh` dựng hạ tầng bằng **chính** `template/docker-compose.yml`, `.env.example` và `init-env.sh` của template, nên example chạy trong đúng môi trường của một dự án mới. Mọi file sinh ra nằm trong `target/dev-stack/` (không commit).
@@ -251,4 +261,4 @@ Dùng các port 5432, 6379, 8000, 8081, 9999, 3000. Nếu đang chạy một d�
 | Thêm thứ vào `use fw::prelude::*` | `lib.rs`, mục `prelude` |
 | Thay đổi thứ tự khởi động, middleware | `app.rs::serve` và `app.rs::start` |
 
-Sau khi sửa: `cargo clippy` và `cargo test` như trên, chạy example qua `dev-stack.sh`, rồi `bash scripts/check-template.sh`. Dự án đang dùng `fw` chỉ nhận thay đổi khi có tag mới (`docs/template.md`, mục 6).
+Sau khi sửa: `cargo clippy` và `cargo test` như trên, `bash scripts/e2e.sh`, rồi `bash scripts/check-template.sh`. Thử thêm bằng tay qua `dev-stack.sh` khi cần. Dự án đang dùng `fw` chỉ nhận thay đổi khi có tag mới (`docs/template.md`, mục 6).
