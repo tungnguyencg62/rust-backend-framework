@@ -4,4 +4,7 @@
 cargo_generate_version = ">=0.23.0"
 # Only these files contain placeholders ({{project-name}}); every other file
 # is copied as it is, so Rust code and JSON with "{{" stay untouched.
+# app/Cargo.toml is stored as app/Cargo.toml.liquid (cargo-generate drops the
+# extension): Cargo reads every Cargo.toml of the framework's git checkout,
+# and would report the placeholder as an invalid package name.
 include = ["app/Cargo.toml", "docker-compose.yml", "docker/centrifugo/centrifugo.env", "README.md"]

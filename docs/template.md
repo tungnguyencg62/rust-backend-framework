@@ -19,12 +19,14 @@ flowchart LR
 
 | File | Placeholder | Kết quả với `--name shop-api` |
 |---|---|---|
-| `app/Cargo.toml` | `name = "{{project-name}}"` | tên binary `shop-api`, cũng là tên app (issuer của token realtime) |
+| `app/Cargo.toml.liquid` → `app/Cargo.toml` | `name = "{{project-name}}"` | tên binary `shop-api`, cũng là tên app (issuer của token realtime) |
 | `docker-compose.yml` | `name: {{project-name}}` | container và volume có tiền tố `shop-api-`, không lẫn với dự án khác |
 | `docker/centrifugo/centrifugo.env` | issuer | `CENTRIFUGO_CLIENT_TOKEN_ISSUER=shop-api` |
 | `README.md` | tiêu đề | `# shop-api` |
 
 Mọi file khác được chép nguyên. `cargo-generate.toml` không được chép sang dự án mới.
+
+`app/Cargo.toml` được lưu trong template với tên `Cargo.toml.liquid`; cargo-generate bỏ đuôi `.liquid` khi tạo dự án. Lý do: khi build, Cargo đọc mọi file `Cargo.toml` trong bản clone của repo framework, kể cả trong `template/`. Gặp `name = "{{project-name}}"`, Cargo in `error: invalid character` (build vẫn thành công nhưng dễ gây hiểu nhầm). File `.liquid` thì Cargo bỏ qua. Bản `v0.1.0` còn lỗi hiển thị này; từ `v0.1.1` thì không.
 
 ## 2. Cài cargo-generate (một lần)
 
@@ -158,6 +160,6 @@ Dự án đã có nâng cấp bằng cách đổi `tag` trong `Cargo.toml` của
 ## 7. Sửa template
 
 - Sửa trực tiếp trong `template/`. Thư mục này không phải member của workspace framework (`exclude` trong `Cargo.toml` gốc), nên `cargo build` ở repo framework không build nó.
-- Thêm placeholder vào một file thì phải thêm file đó vào `include` của `template/cargo-generate.toml`.
+- Thêm placeholder vào một file thì phải thêm file đó vào `include` của `template/cargo-generate.toml`. Nếu là `Cargo.toml`, đặt tên `Cargo.toml.liquid` (xem mục 1) và ghi tên **sau khi bỏ đuôi** vào `include`.
 - Đổi namespace realtime của module `notes`: cập nhật `template/docker/centrifugo/centrifugo.env` (giữ `{{project-name}}` ở dòng issuer). `check-template.sh` báo nếu file này lệch với code.
 - Sau mỗi lần sửa: `bash scripts/check-template.sh`.
