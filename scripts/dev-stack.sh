@@ -10,11 +10,16 @@
 #
 # Uses ports 5432, 6379, 8000, 8081, 9999 and 3000 (the app): stop any other
 # project using them first.
+#
+# STACK=<name> selects another stack (directory target/<name>-stack, compose
+# project fw-<name>), e.g. STACK=e2e for scripts/e2e.sh. Default: dev.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/.." && pwd)
-dir="$root/target/dev-stack"
-project=fw-example
+stack=${STACK:-dev}
+[[ "$stack" =~ ^[a-z0-9]+$ ]] || { echo "STACK must be lowercase letters and digits" >&2; exit 1; }
+dir="$root/target/$stack-stack"
+if [ "$stack" = dev ]; then project=fw-example; else project="fw-$stack"; fi
 
 compose() {
     docker compose -p "$project" --project-directory "$dir" -f "$root/template/docker-compose.yml" "$@"
@@ -36,8 +41,9 @@ up)
     example realtime config > "$dir/docker/centrifugo/centrifugo.env"
     compose up -d --wait
     # GoTrue has no healthcheck in the compose file.
-    for _ in $(seq 1 30); do
+    for i in $(seq 1 30); do
         curl -sf http://127.0.0.1:9999/health >/dev/null && break
+        [ "$i" = 30 ] && { echo "GoTrue did not answer on 127.0.0.1:9999" >&2; exit 1; }
         sleep 1
     done
     compose ps --format 'table {{.Service}}\t{{.Status}}'
@@ -60,7 +66,7 @@ down)
     echo "Removed containers, volumes and $dir"
     ;;
 *)
-    sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'
     exit 1
     ;;
 esac
