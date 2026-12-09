@@ -31,7 +31,7 @@ async fn token_is_required_and_checked() {
 async fn logout_ends_only_the_current_session() {
     let Some(env) = fw_e2e::env() else { return };
     let phone = env.new_user("auth-logout").await;
-    let laptop = env.sign_in(&phone.email, "E2e-Passw0rd!").await;
+    let laptop = env.sign_in(&phone.email, fw_e2e::PASSWORD).await;
 
     env.post("/v1/auth/logout", &phone, json!({}))
         .await
@@ -50,7 +50,7 @@ async fn ban_blocks_every_session_and_unban_restores_them() {
     let Some(env) = fw_e2e::env() else { return };
     let admin = env.admin().await;
     let user = env.new_user("auth-ban").await;
-    let second = env.sign_in(&user.email, "E2e-Passw0rd!").await;
+    let second = env.sign_in(&user.email, fw_e2e::PASSWORD).await;
 
     let path = format!("/v1/admin/users/{}/ban", user.id);
     env.post(&path, &admin, json!({})).await.expect(204);

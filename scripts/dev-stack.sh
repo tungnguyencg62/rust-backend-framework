@@ -8,7 +8,7 @@
 #   bash scripts/dev-stack.sh compose [ARGS...]  # any docker compose command (ps, logs auth, stop centrifugo ...)
 #   bash scripts/dev-stack.sh down               # remove containers, data and target/dev-stack/
 #
-# Uses ports 5432, 6379, 8000, 8081, 9999 and 3000 (the app): stop any other
+# Uses ports 5432, 6379, 8000, 8025, 8081, 9999 and 3000 (the app): stop any other
 # project using them first.
 #
 # STACK=<name> selects another stack (directory target/<name>-stack, compose

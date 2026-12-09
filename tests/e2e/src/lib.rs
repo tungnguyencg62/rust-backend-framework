@@ -26,6 +26,8 @@ pub struct Env {
     pub api: String,
     pub gotrue: String,
     pub ws: String,
+    /// Mailpit, the SMTP server of the dev stack that keeps every email.
+    pub mailpit: String,
     pub admin_email: String,
     pub admin_password: String,
     http: reqwest::Client,
@@ -50,6 +52,7 @@ pub fn env() -> Option<Env> {
         api: api.trim_end_matches('/').to_string(),
         gotrue: var("E2E_GOTRUE_URL", "http://127.0.0.1:9999"),
         ws: var("E2E_WS_URL", "ws://127.0.0.1:8000/connection/websocket"),
+        mailpit: var("E2E_MAILPIT_URL", "http://127.0.0.1:8025"),
         admin_email: var("E2E_ADMIN_EMAIL", "admin@example.com"),
         admin_password: var("E2E_ADMIN_PASSWORD", ""),
         http: reqwest::Client::builder()
@@ -127,23 +130,80 @@ impl Env {
         self.http.request(method, format!("{}{path}", self.api))
     }
 
-    /// Signs up a new user with a random email and signs them in.
+    /// A random email address for a new user.
+    pub fn new_email(label: &str) -> String {
+        format!("{label}-{}@e2e.example.com", Uuid::now_v7().simple())
+    }
+
+    /// Signs up with GoTrue (no session yet: the email must be confirmed).
+    pub async fn sign_up(&self, email: &str) -> Response {
+        let res = self
+            .gotrue_post("/signup", json!({ "email": email, "password": PASSWORD }))
+            .await;
+        assert!(
+            res.status.is_success(),
+            "GoTrue signup failed: {} {}",
+            res.status,
+            res.body
+        );
+        res
+    }
+
+    /// Signs up a new user with a random email, confirms it with the code
+    /// from the confirmation email and returns the resulting session.
     pub async fn new_user(&self, label: &str) -> User {
-        let email = format!("{label}-{}@e2e.example.com", Uuid::now_v7().simple());
-        let password = "E2e-Passw0rd!";
-        let signup = send(
+        let email = Self::new_email(label);
+        self.sign_up(&email).await;
+        let code = self.mail_code(&email, CONFIRMATION_SUBJECT).await;
+        let res = self
+            .gotrue_post(
+                "/verify",
+                json!({ "type": "signup", "email": email, "token": code }),
+            )
+            .await;
+        assert!(res.status.is_success(), "verify failed: {}", res.body);
+        user_from_session(&email, &res.body)
+    }
+
+    /// POST to GoTrue with a JSON body.
+    pub async fn gotrue_post(&self, path: &str, body: Value) -> Response {
+        send(self.http.post(format!("{}{path}", self.gotrue)).json(&body)).await
+    }
+
+    /// Text of the newest email to `to` with this subject, waiting for it.
+    pub async fn mail_text(&self, to: &str, subject: &str) -> String {
+        // Mailpit search syntax: to:<address>. '@' and ':' percent-encoded.
+        let query = format!("to:{to}").replace(':', "%3A").replace('@', "%40");
+        let url = format!("{}/api/v1/search?query={query}", self.mailpit);
+        let id = eventually(&format!("email '{subject}' to {to}"), || async {
+            let res = send(self.http.get(&url)).await;
+            res.body["messages"].as_array().and_then(|messages| {
+                messages
+                    .iter()
+                    .find(|m| m["Subject"] == subject)
+                    .and_then(|m| m["ID"].as_str().map(String::from))
+            })
+        })
+        .await;
+        let message = send(
             self.http
-                .post(format!("{}/signup", self.gotrue))
-                .json(&json!({ "email": email, "password": password })),
+                .get(format!("{}/api/v1/message/{id}", self.mailpit)),
         )
         .await;
-        assert!(
-            signup.status.is_success(),
-            "GoTrue signup failed: {} {}",
-            signup.status,
-            signup.body
-        );
-        self.sign_in(&email, password).await
+        message.body["Text"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string()
+    }
+
+    /// The 6-digit code of the newest email to `to` with this subject.
+    pub async fn mail_code(&self, to: &str, subject: &str) -> String {
+        let text = self.mail_text(to, subject).await;
+        text.lines()
+            .map(str::trim)
+            .find(|l| l.len() == 6 && l.bytes().all(|b| b.is_ascii_digit()))
+            .unwrap_or_else(|| panic!("no 6-digit code in the email: {text}"))
+            .to_string()
     }
 
     /// The admin created by `scripts/e2e.sh` (`create-admin`).
@@ -157,29 +217,23 @@ impl Env {
 
     /// A new access token (new session) for an existing user.
     pub async fn sign_in(&self, email: &str, password: &str) -> User {
-        let res = send(
-            self.http
-                .post(format!("{}/token?grant_type=password", self.gotrue))
-                .json(&json!({ "email": email, "password": password })),
-        )
-        .await;
+        let res = self.try_sign_in(email, password).await;
         assert!(
             res.status.is_success(),
             "GoTrue sign-in failed: {} {}",
             res.status,
             res.body
         );
-        User {
-            id: res.body["user"]["id"]
-                .as_str()
-                .and_then(|id| id.parse().ok())
-                .expect("user id in the GoTrue answer"),
-            email: email.to_string(),
-            token: res.body["access_token"]
-                .as_str()
-                .expect("access_token")
-                .to_string(),
-        }
+        user_from_session(email, &res.body)
+    }
+
+    /// Password sign-in, whatever GoTrue answers.
+    pub async fn try_sign_in(&self, email: &str, password: &str) -> Response {
+        self.gotrue_post(
+            "/token?grant_type=password",
+            json!({ "email": email, "password": password }),
+        )
+        .await
     }
 
     /// Opens a Centrifugo connection for `user` with a connection token from
@@ -218,6 +272,28 @@ impl Env {
             assert!(reply.get("error").is_none(), "subscribe refused: {reply}");
         }
         rt
+    }
+}
+
+/// Password of every user created by the tests.
+pub const PASSWORD: &str = "E2e-Passw0rd!";
+
+/// Subjects of the template's emails (`docker-compose.yml`).
+pub const CONFIRMATION_SUBJECT: &str = "Mã xác nhận tài khoản";
+pub const RECOVERY_SUBJECT: &str = "Mã đặt lại mật khẩu";
+
+/// User of a GoTrue session answer (`/token`, `/verify`).
+fn user_from_session(email: &str, body: &Value) -> User {
+    User {
+        id: body["user"]["id"]
+            .as_str()
+            .and_then(|id| id.parse().ok())
+            .unwrap_or_else(|| panic!("no user id in the GoTrue answer: {body}")),
+        email: email.to_string(),
+        token: body["access_token"]
+            .as_str()
+            .unwrap_or_else(|| panic!("no access_token in the GoTrue answer: {body}"))
+            .to_string(),
     }
 }
 

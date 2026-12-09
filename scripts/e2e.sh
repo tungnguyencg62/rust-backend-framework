@@ -8,7 +8,7 @@
 #   bash scripts/e2e.sh --keep          # keep containers and the app log for inspection
 #   bash scripts/e2e.sh -- realtime     # extra arguments go to cargo test (here: one test file)
 #
-# Needs Docker and the ports 5432, 6379, 8000, 8081, 9999, 3000: stop
+# Needs Docker and the ports 5432, 6379, 8000, 8025, 8081, 9999, 3000: stop
 # `scripts/dev-stack.sh` or any project generated from the template first.
 set -euo pipefail
 
@@ -60,6 +60,12 @@ cargo build --quiet --manifest-path "$root/Cargo.toml" -p fw --example minimal -
 cargo test --quiet --manifest-path "$root/Cargo.toml" -p fw-e2e --no-run
 
 echo "== infrastructure"
+# Google enabled with a fake client: tests check the redirect and that forged
+# ID tokens are refused. Shell variables override the stack's .env.
+export AUTH_GOOGLE_ENABLED=true
+export AUTH_GOOGLE_CLIENT_IDS=e2e-web.apps.googleusercontent.com
+export AUTH_GOOGLE_SECRET=e2e-not-a-secret
+export AUTH_URI_ALLOW_LIST=myapp://auth-callback
 bash "$stack" down >/dev/null 2>&1 || true
 bash "$stack" up >/dev/null
 
@@ -83,6 +89,7 @@ E2E_REQUIRED=1 \
 E2E_API_URL=http://127.0.0.1:3000 \
 E2E_GOTRUE_URL=http://127.0.0.1:9999 \
 E2E_WS_URL=ws://127.0.0.1:8000/connection/websocket \
+E2E_MAILPIT_URL=http://127.0.0.1:8025 \
 E2E_ADMIN_EMAIL="$admin_email" \
 E2E_ADMIN_PASSWORD="$admin_password" \
     cargo test --quiet --manifest-path "$root/Cargo.toml" -p fw-e2e ${test_args[@]+"${test_args[@]}"}

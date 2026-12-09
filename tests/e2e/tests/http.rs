@@ -79,13 +79,24 @@ async fn bad_bodies() {
         .unwrap();
     assert_eq!(res.status().as_u16(), 415);
 
-    // Larger than HTTP_BODY_LIMIT_BYTES (2 MiB).
-    let big = json!({ "text": "x".repeat(3 * 1024 * 1024) });
-    let res = env.post("/v1/greetings", &user, big).await;
-    assert_eq!(
-        (res.status.as_u16(), res.code()),
-        (413, "payload_too_large")
-    );
+    // One byte over HTTP_BODY_LIMIT_BYTES (2 MiB). Exactly one: the server
+    // has then read the whole body when it answers, so closing the connection
+    // cannot reset it while the client is still uploading.
+    let limit = 2 * 1024 * 1024;
+    let filler = "x".repeat(limit + 1 - r#"{"text":""}"#.len());
+    let body = format!(r#"{{"text":"{filler}"}}"#);
+    assert_eq!(body.len(), limit + 1);
+    let res = env
+        .raw(Method::POST, "/v1/greetings")
+        .bearer_auth(&user.token)
+        .header(CONTENT_TYPE, "application/json")
+        .body(body)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status().as_u16(), 413);
+    let error: serde_json::Value = res.json().await.unwrap();
+    assert_eq!(error["error"]["code"], json!("payload_too_large"));
 
     // Path parameter that is not a UUID.
     let res = env.get("/v1/greetings/not-a-uuid", &user).await;

@@ -111,7 +111,7 @@ async fn publications_reach_subscribers() {
 async fn logout_disconnects_with_reconnect_code() {
     let Some(env) = fw_e2e::env() else { return };
     let phone = env.new_user("rt-logout").await;
-    let laptop = env.sign_in(&phone.email, "E2e-Passw0rd!").await;
+    let laptop = env.sign_in(&phone.email, fw_e2e::PASSWORD).await;
     let mut phone_ws = env.realtime(&phone, &[]).await;
     let mut laptop_ws = env.realtime(&laptop, &[]).await;
 
