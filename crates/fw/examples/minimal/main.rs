@@ -104,6 +104,13 @@ impl Module for GreetingsModule {
         )]
     }
 
+    /// When an account is deleted, its greetings go with it.
+    fn user_data_erasers(&self, _ctx: &Ctx) -> Vec<std::sync::Arc<dyn UserDataEraser>> {
+        vec![erase_sql(
+            "DELETE FROM example_greetings WHERE author_id = $1",
+        )]
+    }
+
     fn schedules(&self) -> Vec<Schedule> {
         vec![Schedule::cron(
             "greetings.count",
