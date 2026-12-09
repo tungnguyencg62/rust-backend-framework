@@ -247,6 +247,49 @@ app realtime config [--format env|json] [--include-secrets]   # mục 9
 | `GOTRUE_TIMEOUT_SECS` | `5` |
 | `AUTH_REVOCATION_FAIL_MODE` | `open` (`open` hoặc `closed`) |
 
+### Xác nhận email, quên mật khẩu, Google, Apple (Phase 8)
+
+Mọi luồng đăng ký và đăng nhập do GoTrue thực hiện; framework chỉ cấu hình GoTrue, cung cấp mẫu email và tài liệu. Các chi tiết dưới đây đã đối chiếu mã nguồn GoTrue v2.197.
+
+**Xác nhận email**
+- `GOTRUE_MAILER_AUTOCONFIRM=false` (biến `.env`: `AUTH_EMAIL_AUTOCONFIRM`, mặc định `false` cả khi dev). Đăng nhập trước khi xác nhận: 400 `email_not_confirmed`.
+- Một email có **cả mã OTP (6 số) lẫn link**. App mobile cho người dùng nhập mã rồi gọi `POST /auth/v1/verify {type: "signup", email, token}`; link vẫn xác nhận được, rồi mở `SITE_URL`.
+- Mẫu mặc định của GoTrue chỉ có link và bằng tiếng Anh. Template có mẫu tiếng Việt cho: xác nhận, quên mật khẩu, đổi email, magic link. GoTrue đọc mẫu **qua URL** (`GOTRUE_MAILER_TEMPLATES_*`), nên compose có service `mail-templates` (Caddy `file_server`, chỉ trong mạng nội bộ). Tiêu đề đặt bằng `GOTRUE_MAILER_SUBJECTS_*`.
+- Khi dev, SMTP là **Mailpit**: bắt mọi email, giao diện `http://127.0.0.1:8025`, REST API cho test e2e. Biến `SMTP_*` của `.env` mặc định trỏ vào Mailpit; production thay bằng SMTP thật.
+- Gửi lại email xác nhận: `POST /auth/v1/resend {type: "signup", email}`. Quên mật khẩu: `POST /auth/v1/recover {email}`, rồi `POST /auth/v1/verify {type: "recovery", email, token}` lấy phiên, rồi `PUT /auth/v1/user {password}`.
+- Giới hạn gửi email của GoTrue: `GOTRUE_RATE_LIMIT_EMAIL_SENT` (mặc định 30/giờ) và `GOTRUE_SMTP_MAX_FREQUENCY` (khoảng cách tối thiểu giữa hai email tới cùng một người, mặc định 60 giây). Compose dev nới hai giá trị này để test chạy được; production giữ mặc định.
+- Mật khẩu tối thiểu 8 ký tự (`GOTRUE_PASSWORD_MIN_LENGTH`, biến `.env`: `AUTH_PASSWORD_MIN_LENGTH`).
+- `GOTRUE_API_REQUEST_ID_HEADER=X-Request-Id`: GoTrue ghi cùng request id với app vào log.
+
+**Google** (tắt mặc định, `AUTH_GOOGLE_ENABLED`)
+- **Native** (mobile): app lấy ID token bằng SDK của Google rồi gọi `POST /auth/v1/token?grant_type=id_token {provider: "google", id_token, nonce}`. GoTrue chấp nhận token có `aud` nằm trong `GOTRUE_EXTERNAL_GOOGLE_CLIENT_ID` (một **danh sách**: client Web, Android, iOS). Không cần secret. `AUTH_GOOGLE_SKIP_NONCE_CHECK` cho SDK không truyền nonce.
+- **Chuyển hướng OAuth** (web): `GET /auth/v1/authorize?provider=google&redirect_to=...` → Google → `{API_EXTERNAL_URL}/callback` → `redirect_to`. Cần thêm secret và redirect URI; `redirect_to` phải nằm trong `GOTRUE_URI_ALLOW_LIST` (deep link của app, ví dụ `myapp://auth-callback`).
+- GoTrue tự gộp tài khoản Google vào tài khoản có cùng email **đã xác minh**. Khi bật tự xác nhận, mọi email đều được coi là đã xác minh: kẻ xấu đăng ký trước bằng email của nạn nhân và giữ được quyền vào tài khoản sau khi nạn nhân đăng nhập Google. Vì vậy **production bật Google thì phải bật xác nhận email**.
+- Framework không cần thay đổi: token có cùng dạng, `app_metadata.provider = "google"`.
+
+**Apple** (tắt mặc định, `AUTH_APPLE_ENABLED`): cùng hai cách như Google. Quy định 4.8 của App Store có thể yêu cầu "Sign in with Apple" khi app iOS dùng đăng nhập Google. Native chấp nhận `aud` trong `GOTRUE_EXTERNAL_APPLE_CLIENT_ID` hoặc `GOTRUE_EXTERNAL_IOS_BUNDLE_ID`.
+
+App mobile biết cách đăng nhập nào đang bật qua `GET /auth/v1/settings` (trường `external`).
+
+### Xóa tài khoản (Phase 8)
+
+App Store và Google Play yêu cầu app có tạo tài khoản phải cho người dùng tự xóa tài khoản. GoTrue không có endpoint để user tự xóa, nên framework cung cấp:
+
+- `DELETE /v1/auth/me` (đã đăng nhập) → **202**. Admin cuối cùng không tự xóa được: 409 `rbac.last_admin`.
+- Handler đẩy job `fw.users.delete` (`unique_key` theo user, bấm hai lần không tạo hai job), **rồi** thu hồi mọi phiên của user (Redis, như khi ban). Thu hồi sau khi đã đẩy job: nếu đẩy job lỗi thì user không bị khóa ngoài mà không có gì được lên lịch.
+- Job `fw.users.delete`, mỗi bước idempotent, lỗi thì thử lại theo backoff:
+  1. Xóa user trong GoTrue (`DELETE /admin/users/{id}`, xóa hẳn). GoTrue trả 404 nghĩa là đã xóa: tiếp tục.
+  2. Một transaction: gọi `UserDataEraser` của mọi module, xóa `fw.user_roles` của user, đẩy job ngắt realtime (mã 3503). Commit, rồi làm mới cache quyền.
+- Xóa GoTrue trước dữ liệu: tài khoản biến mất ngay (điều người dùng chờ đợi); dữ liệu được xóa sau, có thử lại. Hook của module lỗi mãi thì job thành `dead`, xem bằng `app jobs list --status dead`, sửa rồi `jobs retry`.
+- Module khai báo cách xóa dữ liệu của mình:
+  ```rust
+  fn user_data_erasers(&self, ctx: &Ctx) -> Vec<Arc<dyn UserDataEraser>> {
+      vec![UserDataEraser::sql("DELETE FROM notes WHERE owner_id = $1")]
+  }
+  ```
+  Trait `UserDataEraser` (`erase(user_id, &mut PgConnection)`) nằm trong `fw-auth`, để crate khác của framework (push notification ở Phase 9) cũng dùng được.
+- Đăng ký lại bằng cùng email sau khi xóa tạo user mới với id mới.
+
 ### Ghi chú cho docker-compose (Phase 7)
 
 - Healthcheck của Postgres phải dùng TCP (`pg_isready -h 127.0.0.1`). Image Postgres chạy init script trên một server tạm chỉ nghe Unix socket rồi khởi động lại; healthcheck qua socket báo healthy quá sớm và app kết nối vào lúc server đang restart (đã gặp khi kiểm tra Phase 4).
@@ -1118,5 +1161,8 @@ File `docker-compose.yml` nằm trong template (dự án sinh ra có sẵn). Cá
 | 5 | Jobs: queue, retry, dead, cron, worker, CLI `jobs` |
 | 6 | Realtime: outbox, subscription token, channel policy, config Centrifugo |
 | 7 | Storage giữ chỗ, số lượt publish theo TTL, template app + module mẫu `notes`, docker-compose + một `.env`, test end-to-end, tài liệu. Phát hành `v0.1.0` |
+| 8 | Xác thực cho production: xác nhận email (mã OTP và link, mẫu tiếng Việt, Mailpit khi dev), quên mật khẩu, Google và Apple (native và chuyển hướng), mật khẩu tối thiểu 8 ký tự, xóa tài khoản `DELETE /v1/auth/me` + `UserDataEraser` cho module |
+| 9 | Push notification (FCM, APNs): bàn chi tiết trước khi làm |
+| 10 | Deploy: Dockerfile, compose production với Caddy, Cloudflare Tunnel, rate limit theo user, tài liệu deploy (kế hoạch đã duyệt: `docs/Phase_10_plan.md`). Phát hành `v0.2.0` |
 
 Phase 0–7 đã xong; nhật ký từng phase nằm trong `docs/Phase_N.md`.
