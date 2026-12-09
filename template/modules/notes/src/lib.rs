@@ -3,7 +3,8 @@
 //! Sample module of the template. It shows every framework feature in a small
 //! space: migrations, permissions with ownership checks, validation, both
 //! kinds of pagination, rate limiting, a background job, realtime events with
-//! a channel policy, and OpenAPI. Use it as a starting point, or delete the
+//! a channel policy, deletion of a user's data with their account, and
+//! OpenAPI. Use it as a starting point, or delete the
 //! folder and its line in the workspace `Cargo.toml`.
 //!
 //! Layers (dependencies point one way: http → application → domain,
@@ -20,6 +21,8 @@ mod http;
 mod infrastructure;
 mod jobs;
 mod perms;
+
+use std::sync::Arc;
 
 use fw::axum::Router;
 use fw::prelude::*;
@@ -73,6 +76,11 @@ impl Module for NotesModule {
                 Ok(service.can_read(&principal, id).await?.into())
             }
         })]
+    }
+
+    /// Account deletion (`DELETE /v1/auth/me`) removes the user's notes.
+    fn user_data_erasers(&self, _ctx: &Ctx) -> Vec<Arc<dyn UserDataEraser>> {
+        vec![erase_sql("DELETE FROM notes WHERE owner_id = $1")]
     }
 
     fn openapi(&self) -> Option<utoipa::openapi::OpenApi> {
