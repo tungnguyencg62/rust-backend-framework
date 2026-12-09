@@ -81,30 +81,40 @@ Frontend dùng [centrifuge-js](https://github.com/centrifugal/centrifuge-js). M�
 | `notes.word_counted` `{id, word_count}` | `notes:<id>` (ai đang xem note) | job đếm xong |
 
 ```js
-import { Centrifuge } from "centrifuge";
+import { Centrifuge, UnauthorizedError } from "centrifuge";
 
-const api = (path, body) =>
-  fetch("http://127.0.0.1:3000" + path, {
+// Xin token từ API. 401/403: dừng hẳn (SDK không thử lại); lỗi khác: SDK tự thử lại sau.
+async function realtimeToken(path, body) {
+  const res = await fetch("http://127.0.0.1:3000" + path, {
     method: "POST",
     headers: { authorization: `Bearer ${accessToken}`, "content-type": "application/json" },
     body: JSON.stringify(body ?? {}),
-  }).then((r) => r.json());
+  });
+  if (res.status === 401 || res.status === 403) throw new UnauthorizedError();
+  if (!res.ok) throw new Error(`token request failed: ${res.status}`);
+  return (await res.json()).token;
+}
 
 const centrifuge = new Centrifuge("ws://127.0.0.1:8000/connection/websocket", {
-  getToken: async () => (await api("/v1/realtime/token")).token,
+  getToken: () => realtimeToken("/v1/realtime/token"),
 });
+// 3503 (bị ban), 3500 (token sai), hoặc getToken ném UnauthorizedError: SDK dừng ở "disconnected"
+centrifuge.on("disconnected", (ctx) => console.log("realtime stopped", ctx.code, ctx.reason));
 // Channel riêng user:#<id>: đã subscribe sẵn phía server
 centrifuge.on("publication", (ctx) => console.log(ctx.channel, ctx.data.event, ctx.data.data));
 
 // Channel của một note: cần subscription token, API kiểm tra quyền đọc note
 const channel = `notes:${noteId}`;
 const sub = centrifuge.newSubscription(channel, {
-  getToken: async () => (await api("/v1/realtime/subscribe-token", { channel })).token,
+  getToken: () => realtimeToken("/v1/realtime/subscribe-token", { channel }),  // 403: hết quyền đọc note
 });
+sub.on("unsubscribed", (ctx) => console.log("unsubscribed", ctx.code, ctx.reason));
 sub.on("publication", (ctx) => console.log(ctx.data));
 sub.subscribe();
 centrifuge.connect();
 ```
+
+Bảng lỗi của API, GoTrue và Centrifugo, và frontend xử lý ra sao: [docs/built-in.md](docs/built-in.md), mục 13.
 
 Mỗi message có dạng `{ "id": "...", "event": "notes.changed", "ts": "...", "data": { ... } }`. Event là tín hiệu có thay đổi, không đảm bảo thứ tự: khi nhận, tải lại dữ liệu qua REST.
 

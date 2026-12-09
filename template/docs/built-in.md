@@ -1,6 +1,6 @@
 # Có sẵn trong dự án
 
-`app/src/main.rs` chỉ có vài dòng vì gần như mọi thứ chạy bên trong `.run()`, tức code của framework. Module `modules/notes` chỉ là phần nghiệp vụ mẫu. Tài liệu này liệt kê những gì dự án vừa tạo đã có mà không cần viết code: dịch vụ và port, URL, đăng nhập, phân quyền, middleware, Redis, rate limit, job, realtime, database, CLI. Các phần có sẵn được bật và chỉnh bằng `.env`.
+`app/src/main.rs` chỉ có vài dòng vì gần như mọi thứ chạy bên trong `.run()`, tức code của framework. Module `modules/notes` chỉ là phần nghiệp vụ mẫu. Tài liệu này liệt kê những gì dự án vừa tạo đã có mà không cần viết code: dịch vụ và port, URL, đăng nhập, phân quyền, middleware, Redis, rate limit, job, realtime, database, CLI, và lỗi đến từ đâu. Các phần có sẵn được bật và chỉnh bằng `.env`.
 
 Tài liệu khác:
 - `README.md` của dự án: cách chạy, thử API, thêm module.
@@ -241,14 +241,77 @@ Postgres
 
 Mọi biến khác có giá trị mặc định (bảng đầy đủ trong `docs/design.md` của framework); thêm vào `.env` khi cần đổi.
 
-## 13. Chưa có
+## 13. Lỗi đến từ đâu, frontend xử lý thế nào
+
+Frontend nói chuyện với 3 dịch vụ (mục 1), và mỗi dịch vụ tự trả lỗi theo dạng riêng. Lỗi của GoTrue và Centrifugo **không đi qua app**, nên không có dạng `{error: {code, ...}}` của framework. Frontend xử lý theo từng nguồn.
+
+| Nguồn | Khi nào | Dạng lỗi | Phân biệt bằng |
+|---|---|---|---|
+| App :3000 | Mọi `/v1/...` | `{"error": {"code", "message", "details", "request_id"}}` | `error.code` |
+| GoTrue :9999 | Đăng ký, đăng nhập, refresh | `{"code": 400, "error_code": "...", "msg": "..."}` | `error_code` |
+| Centrifugo :8000 | WebSocket | Mã đóng kết nối (close code) và `reason` | số mã |
+
+### App (framework)
+
+| Status | `error.code` | Frontend nên |
+|---|---|---|
+| 400 | `bad_request` | Lỗi của code frontend (sai kiểu, JSON hỏng) |
+| 401 | `unauthorized`, `token_expired` | Refresh token qua GoTrue rồi gọi lại; refresh lỗi thì về trang đăng nhập |
+| 401 | `session_revoked` | Phiên đã logout hoặc user bị ban: về trang đăng nhập, không refresh |
+| 403 | `forbidden` | Ẩn chức năng, báo không có quyền |
+| 404 | `not_found` | Không có, hoặc không có quyền xem (cố ý trả 404) |
+| 422 | `validation_failed` | Hiện `details[].message` cạnh ô `details[].field` |
+| 429 | `rate_limited` | Chờ theo header `Retry-After` (giây) rồi thử lại |
+| 503 | `service_unavailable` | Thử lại sau |
+| 500 | `internal_error` | Báo lỗi chung, kèm `request_id` để tra log |
+
+### GoTrue
+
+Lấy từ GoTrue v2.197 đang chạy trong compose:
+
+| Tình huống | HTTP | Body |
+|---|---|---|
+| Đăng ký email đã có | 422 | `{"code":422,"error_code":"user_already_exists","msg":"User already registered"}` |
+| Mật khẩu dưới 6 ký tự | 422 | `{"code":422,"error_code":"weak_password","msg":"Password should be at least 6 characters.","weak_password":{"reasons":["length"]}}` |
+| Email sai định dạng | 400 | `{"code":400,"error_code":"validation_failed","msg":"Unable to validate email address: invalid format"}` |
+| Sai email hoặc mật khẩu | 400 | `{"code":400,"error_code":"invalid_credentials","msg":"Invalid login credentials"}` |
+| Refresh token sai hoặc đã thu hồi (sau logout) | 400 | `{"code":400,"error_code":"validation_failed","msg":"Refresh token is not valid"}` |
+
+- Dùng `error_code` để hiện thông báo (có thể dịch), `msg` là tiếng Anh.
+- Refresh lỗi nghĩa là phiên đã hết: về trang đăng nhập.
+- Có thể dùng thư viện [@supabase/auth-js](https://github.com/supabase/auth-js) trỏ thẳng vào GoTrue (`http://127.0.0.1:9999`): thư viện lo đăng nhập, lưu và tự refresh token, đổi lỗi thành đối tượng có `status` và `code`.
+
+### Centrifugo
+
+SDK [centrifuge-js](https://github.com/centrifugal/centrifuge-js) tự lo phần lớn: xin token mới trước khi hết hạn (gọi `getToken`), kết nối lại khi mạng rớt hoặc khi bị đóng với mã 3000–3499. Frontend chỉ cần:
+
+1. **Trong `getToken`** (gọi `/v1/realtime/token` hoặc `/subscribe-token` của app): 401 hoặc 403 thì `throw new UnauthorizedError()`, SDK dừng hẳn (connection về `disconnected`, subscription về `unsubscribed`). Lỗi khác thì `throw new Error(...)`, SDK tự thử lại sau. Đoạn code mẫu: `README.md`, mục **Realtime**.
+2. **Nghe sự kiện `disconnected`** để biết realtime đã dừng hẳn:
+
+| Mã đóng | Ý nghĩa | SDK |
+|---|---|---|
+| 3011 | Framework: user vừa logout ở một thiết bị | Kết nối lại; thiết bị đã logout xin token bị 401 → `UnauthorizedError` → dừng |
+| 3503 | Framework: user bị ban | Dừng, không kết nối lại |
+| 3500 | Centrifugo: token sai (sai chữ ký, sai `aud`/`iss`) | Dừng. Thường do `CENTRIFUGO_TOKEN_SECRET` hoặc `centrifugo.env` không khớp với app |
+| 3501 | Centrifugo: yêu cầu sai (ví dụ không có token) | Dừng |
+| 3000–3499 khác | Lỗi tạm thời (server khởi động lại...) | Tự kết nối lại |
+
+3. **Nghe `unsubscribed` của từng subscription**: policy từ chối (403 ở `subscribe-token`) hoặc server gọi `unsubscribe`.
+
+Mã 3500, 3501 lấy từ Centrifugo v6.8.1 đang chạy (gửi token rác, gửi connect không có token).
+
+### Vì sao không gom mọi lỗi qua app
+
+Framework cố ý không làm proxy cho GoTrue (`design.md`, mục 5): làm proxy thì app phải viết lại mọi chức năng của GoTrue (đăng ký, đăng nhập, refresh, quên mật khẩu, OAuth, magic link) và mọi request đăng nhập đều đi qua app. Đổi lại, frontend phải xử lý ba dạng lỗi như trên; dùng hai SDK (`@supabase/auth-js`, `centrifuge-js`) thì phần lớn việc này đã có sẵn. Nếu cần một domain duy nhất, đặt reverse proxy phía trước (mục 1), dạng lỗi vẫn giữ nguyên.
+
+## 14. Chưa có
 
 - Gửi email (SMTP cho GoTrue).
 - Lưu file: framework chỉ có trait `Storage`, chưa có implementation.
 - Dockerfile cho app; reverse proxy gom một domain.
 - CI.
 
-## 14. Xem nhanh khi chạy
+## 15. Xem nhanh khi chạy
 
 Log lúc `cargo run` khởi động cho biết những gì đang bật:
 
