@@ -1,0 +1,9 @@
+<!-- Mẫu email của GoTrue (cú pháp Go template). Biến: {{ .Token }} (mã), {{ .ConfirmationURL }} (link),
+     {{ .Email }}, {{ .SiteURL }}. Sửa xong thì chạy: docker compose restart auth -->
+<div style="font-family: Arial, sans-serif; max-width: 480px; margin: 0 auto; color: #222">
+  <h2>Xác nhận email</h2>
+  <p>Nhập mã dưới đây vào ứng dụng để hoàn tất đăng ký tài khoản {{ .Email }}.</p>
+  <p style="font-size: 32px; font-weight: bold; letter-spacing: 6px; margin: 24px 0">{{ .Token }}</p>
+  <p>Mã có hiệu lực trong 1 giờ. Hoặc bấm vào link: <a href="{{ .ConfirmationURL }}">xác nhận email</a></p>
+  <p style="color: #777; font-size: 13px">Nếu bạn không đăng ký, hãy bỏ qua email này.</p>
+</div>

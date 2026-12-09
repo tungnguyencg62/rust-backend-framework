@@ -1,4 +1,4 @@
-# Hạ tầng khi dev: Postgres, GoTrue, Redis, Centrifugo, Adminer.
+# Hạ tầng khi dev: Postgres, GoTrue, Redis, Centrifugo, Adminer, Mailpit.
 # App chạy trên máy bằng `cargo run`, không chạy trong compose.
 # Mọi giá trị lấy từ .env (tạo bằng `bash scripts/init-env.sh`).
 # Mọi port chỉ mở trên 127.0.0.1.
@@ -34,25 +34,74 @@ services:
     environment:
       GOTRUE_API_HOST: 0.0.0.0
       GOTRUE_API_PORT: 9999
-      API_EXTERNAL_URL: http://localhost:9999
+      # Địa chỉ client dùng để gọi GoTrue; link trong email trỏ về đây
+      API_EXTERNAL_URL: ${AUTH_EXTERNAL_URL:-http://localhost:9999}
+      # Request id của app ghi vào log của GoTrue
+      GOTRUE_API_REQUEST_ID_HEADER: X-Request-Id
       GOTRUE_DB_DRIVER: postgres
       GOTRUE_DB_DATABASE_URL: postgres://supabase_auth_admin:${AUTH_DB_PASSWORD}@db:5432/postgres
-      # Địa chỉ frontend (link trong email)
-      GOTRUE_SITE_URL: http://localhost:5173
+
+      # Sau khi bấm link trong email, người dùng được đưa về đây
+      GOTRUE_SITE_URL: ${AUTH_SITE_URL:-http://localhost:5173}
+      # Địa chỉ được phép làm redirect_to (deep link của app mobile), cách nhau bằng dấu phẩy
+      GOTRUE_URI_ALLOW_LIST: ${AUTH_URI_ALLOW_LIST:-}
       GOTRUE_DISABLE_SIGNUP: "false"
-      # Dev: không gửi email xác nhận
-      GOTRUE_MAILER_AUTOCONFIRM: "true"
+      GOTRUE_PASSWORD_MIN_LENGTH: ${AUTH_PASSWORD_MIN_LENGTH:-8}
+
       GOTRUE_JWT_SECRET: ${JWT_SECRET:?thiếu JWT_SECRET trong .env}
       # Phải bằng JWT_MAX_LIFETIME_SECS của app (mặc định 300)
       GOTRUE_JWT_EXP: 300
       GOTRUE_JWT_AUD: authenticated
       # Không có thì claim `role` của token rỗng
       GOTRUE_JWT_DEFAULT_GROUP_NAME: authenticated
+
+      # Xác nhận email. "true": tài khoản dùng được ngay, email không được xác minh
+      # (không an toàn khi bật Google, xem docs/auth.md)
+      GOTRUE_MAILER_AUTOCONFIRM: ${AUTH_EMAIL_AUTOCONFIRM:-false}
+      GOTRUE_MAILER_OTP_LENGTH: 6
+      # Mã và link hết hạn sau 1 giờ
+      GOTRUE_MAILER_OTP_EXP: 3600
+      GOTRUE_SMTP_HOST: ${SMTP_HOST:-mailpit}
+      GOTRUE_SMTP_PORT: ${SMTP_PORT:-1025}
+      GOTRUE_SMTP_USER: ${SMTP_USER:-}
+      GOTRUE_SMTP_PASS: ${SMTP_PASS:-}
+      GOTRUE_SMTP_ADMIN_EMAIL: ${SMTP_SENDER_EMAIL:-no-reply@example.com}
+      GOTRUE_SMTP_SENDER_NAME: ${SMTP_SENDER_NAME:-App}
+      # Dev: gửi nhiều email liên tiếp cho test. Production: bỏ hai dòng này (mặc định 60s, 30/giờ)
+      GOTRUE_SMTP_MAX_FREQUENCY: ${AUTH_EMAIL_MIN_INTERVAL:-1s}
+      GOTRUE_RATE_LIMIT_EMAIL_SENT: ${AUTH_EMAIL_PER_HOUR:-1000}
+      # Mẫu email tiếng Việt (docker/gotrue/templates), phục vụ bởi service mail-templates
+      GOTRUE_MAILER_TEMPLATES_CONFIRMATION: http://mail-templates/confirmation.html
+      GOTRUE_MAILER_TEMPLATES_RECOVERY: http://mail-templates/recovery.html
+      GOTRUE_MAILER_TEMPLATES_EMAIL_CHANGE: http://mail-templates/email_change.html
+      GOTRUE_MAILER_TEMPLATES_MAGIC_LINK: http://mail-templates/magic_link.html
+      GOTRUE_MAILER_SUBJECTS_CONFIRMATION: "Mã xác nhận tài khoản"
+      GOTRUE_MAILER_SUBJECTS_RECOVERY: "Mã đặt lại mật khẩu"
+      GOTRUE_MAILER_SUBJECTS_EMAIL_CHANGE: "Xác nhận email mới"
+      GOTRUE_MAILER_SUBJECTS_MAGIC_LINK: "Mã đăng nhập"
+
     ports:
       - "127.0.0.1:9999:9999"
     depends_on:
       db:
         condition: service_healthy
+      mail-templates:
+        condition: service_started
+
+  # Phục vụ mẫu email cho GoTrue (GoTrue đọc mẫu qua URL). Chỉ trong mạng nội bộ
+  mail-templates:
+    image: caddy:2.11.9-alpine
+    restart: unless-stopped
+    command: ["caddy", "file-server", "--root", "/srv", "--listen", ":80"]
+    volumes:
+      - ./docker/gotrue/templates:/srv:ro
+
+  # Dev: SMTP giả, bắt mọi email. Xem email: http://127.0.0.1:8025
+  mailpit:
+    image: axllent/mailpit:v1.34.1
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8025:8025"
 
   redis:
     image: redis:8.6.4
