@@ -70,7 +70,7 @@ flowchart TD
 
 | File | Dùng (`use`) | Được dùng bởi |
 |---|---|---|
-| `lib.rs` | `application::NoteService`, `http::{router, openapi}`, `jobs::CountWords`, `perms::ALL`, thư mục `migrations/` | `app/src/main.rs` |
+| `lib.rs` | `application::NoteService`, `http::{router, openapi}`, `jobs::CountWords`, `perms::ALL`, thư mục `migrations/`, `erase_sql` của `fw` | `app/src/main.rs` |
 | `perms.rs` | `fw::Permission` | `lib.rs` (`ALL`, khai báo với framework), `application.rs` (kiểm tra quyền) |
 | `http.rs` | `application::NoteService`, `domain::{Changes, Note}`, extractor của `fw` | `lib.rs` |
 | `jobs.rs` | `application::NoteService` (là `State` của job) | `lib.rs` (đăng ký handler), `application.rs` (đẩy job) |
@@ -102,6 +102,7 @@ sequenceDiagram
     F->>F: chạy migration, ghi permission vào DB
     F->>L: channel_policies(ctx) → policy cho "notes"
     F->>L: jobs(ctx của worker) → [CountWords]
+    F->>L: user_data_erasers(ctx của worker) → [xóa note của user]
     F->>L: routes(ctx) → http::router(NoteService)
     F->>L: openapi() → http::openapi()
 ```
@@ -160,6 +161,7 @@ Nguyên tắc chung: xác định thay đổi thuộc tầng nào (bảng dướ
 | Route, JSON vào/ra, validation độ dài | `http.rs` |
 | Việc chạy nền | `jobs.rs`, đăng ký ở `lib.rs::jobs`, đẩy ở `application.rs` |
 | Event realtime | `application.rs`; namespace mới ở `lib.rs` |
+| Bảng mới có dữ liệu của user | migration, và thêm câu xóa vào `lib.rs::user_data_erasers` |
 
 ### Ví dụ 1: thêm field `pinned` (ghim note)
 
@@ -217,6 +219,23 @@ Sửa `domain.rs` trước: compiler báo những chỗ tạo `Note` mà thiếu
   ```
   Quên bước này thì Centrifugo từ chối channel (`unknown channel`) và job publish chuyển `dead`.
 
+### Ví dụ 6: dữ liệu của user khi user xóa tài khoản
+
+`DELETE /v1/auth/me` xóa user trong GoTrue rồi chạy `user_data_erasers` của **mọi** module trong một transaction (job `fw.users.delete`, thử lại khi lỗi). Mỗi bảng có cột trỏ tới user cần một câu xóa:
+
+```rust
+// lib.rs
+fn user_data_erasers(&self, _ctx: &Ctx) -> Vec<Arc<dyn UserDataEraser>> {
+    vec![
+        erase_sql("DELETE FROM notes WHERE owner_id = $1"),
+        erase_sql("DELETE FROM note_shares WHERE user_id = $1"),   // ví dụ bảng thứ hai
+    ]
+}
+```
+
+- `$1` là user id. Câu xóa phải chạy lại được nhiều lần (job có thể chạy lại cả transaction).
+- Dữ liệu ở ngoài Postgres (file, chỉ mục tìm kiếm): tự cài trait `UserDataEraser` (`async fn erase(&self, user_id, conn)`).
+- Quên khai báo thì dữ liệu của user còn lại sau khi tài khoản bị xóa; app vẫn chạy, nên đây là việc phải tự kiểm tra khi thêm bảng.
 ## 5. Thêm module mới
 
 Ví dụ thêm module `tasks`.
@@ -240,6 +259,7 @@ Hoặc tạo từ đầu, tối thiểu là `Cargo.toml` và `src/lib.rs` có `i
 | `jobs.rs` | `NAME = "notes.count_words"` → `"tasks.<việc>"` |
 | `http.rs` | đường dẫn `/v1/notes` → `/v1/tasks`, tên rate limit `"notes.api"` → `"tasks.api"` |
 | `infrastructure.rs` | tên bảng `notes` → `tasks` |
+| `lib.rs::user_data_erasers` | `DELETE FROM tasks WHERE owner_id = $1` (xóa dữ liệu khi user xóa tài khoản) |
 | `migrations/` | migration mới: `<YYYYMMDDHHMMSS>_create_tasks.up.sql` và `.down.sql` |
 | `domain.rs`, `application.rs` | đổi `Note`, `NoteService` và logic theo nghiệp vụ mới |
 

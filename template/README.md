@@ -14,7 +14,7 @@
 
 ```sh
 bash scripts/init-env.sh     # 1. tạo .env, điền secret ngẫu nhiên
-docker compose up -d         # 2. Postgres, GoTrue, Redis, Centrifugo, Adminer
+docker compose up -d         # 2. Postgres, GoTrue, Redis, Centrifugo, Adminer, Mailpit
 docker compose ps            #    đợi mọi service "healthy" (khoảng 10 giây)
 cargo run                    # 3. build và chạy app: migration, API, worker
 ```
@@ -24,6 +24,7 @@ Lần build đầu mất vài phút. Khi thấy dòng `http server listening` (�
 - API: http://127.0.0.1:3000, kiểm tra bằng `curl http://127.0.0.1:3000/ready`
 - Swagger UI: http://127.0.0.1:3000/docs
 - Adminer (xem DB): http://127.0.0.1:8081, server `db`, user `app_user`, database `app`, mật khẩu là `APP_DB_PASSWORD` trong `.env`
+- Mailpit (email khi dev: mã xác nhận, quên mật khẩu): http://127.0.0.1:8025
 
 Tạo tài khoản admin (ở terminal khác, app không cần đang chạy):
 
@@ -46,9 +47,17 @@ Cả `docker compose` và app đều đọc `.env`, nên mỗi secret chỉ khai
 API=http://127.0.0.1:3000
 AUTH=http://127.0.0.1:9999
 
-# Đăng ký và đăng nhập: gọi thẳng GoTrue
+# Đăng ký (gọi thẳng GoTrue), rồi xác nhận bằng mã 6 số trong email.
+# Mã xem ở http://127.0.0.1:8025, hoặc lấy bằng API của Mailpit như dưới đây.
 curl -s -X POST $AUTH/signup -H 'content-type: application/json' \
   -d '{"email":"alice@example.com","password":"Passw0rd!x"}' > /dev/null
+CODE=$(curl -s -G http://127.0.0.1:8025/api/v1/search --data-urlencode 'query=to:alice@example.com' \
+  | jq -r '.messages[0].ID' | xargs -I{} curl -s http://127.0.0.1:8025/api/v1/message/{} \
+  | jq -r .Text | grep -oE '^[0-9]{6}$')
+TOKEN=$(curl -s -X POST $AUTH/verify -H 'content-type: application/json' \
+  -d "{\"type\":\"signup\",\"email\":\"alice@example.com\",\"token\":\"$CODE\"}" | jq -r .access_token)
+
+# Những lần sau: đăng nhập bằng mật khẩu
 TOKEN=$(curl -s -X POST "$AUTH/token?grant_type=password" -H 'content-type: application/json' \
   -d '{"email":"alice@example.com","password":"Passw0rd!x"}' | jq -r .access_token)
 
@@ -70,6 +79,10 @@ curl -s -X POST $API/v1/notes -H "authorization: Bearer $TOKEN" \
 ```
 
 Access token của GoTrue sống 5 phút. Hết hạn thì đăng nhập lại, hoặc dùng `refresh_token` (`POST $AUTH/token?grant_type=refresh_token`).
+
+Xóa tài khoản (cùng mọi note của user): `curl -s -X DELETE $API/v1/auth/me -H "authorization: Bearer $TOKEN" -w '%{http_code}\n'` → `202`.
+
+Quên mật khẩu, Google, Apple, deep link cho app mobile: [docs/auth.md](docs/auth.md).
 
 ## Realtime
 
@@ -129,15 +142,17 @@ Không cần realtime thì xóa `CENTRIFUGO_API_URL` khỏi `.env`; các lệnh 
 ├── docker-compose.yml    # hạ tầng khi dev
 ├── docker/
 │   ├── postgres/init/    # tạo database "app" và user (chạy một lần)
+│   ├── gotrue/templates/ # mẫu email tiếng Việt
 │   └── centrifugo/centrifugo.env   # sinh từ code, xem bên dưới
 ├── scripts/init-env.sh
 ├── docs/built-in.md      # những gì framework có sẵn
+├── docs/auth.md          # đăng ký, xác nhận email, Google, Apple, xóa tài khoản
 ├── app/src/main.rs       # đăng ký các module
 └── modules/
     └── notes/            # module mẫu
         ├── migrations/
         └── src/
-            ├── lib.rs            # impl Module: route, migration, permission, job, realtime
+            ├── lib.rs            # impl Module: route, migration, permission, job, realtime, xóa dữ liệu khi xóa tài khoản
             ├── domain.rs         # Note và luật nghiệp vụ, không SQL, không HTTP
             ├── application.rs    # NoteService: quyền, transaction, job, event
             ├── infrastructure.rs # câu SQL
@@ -150,7 +165,7 @@ Không cần realtime thì xóa `CENTRIFUGO_API_URL` khỏi `.env`; các lệnh 
 
 Hướng dẫn đầy đủ (file nào làm gì, sửa module, thêm module): [docs/module.md](https://github.com/tungnguyencg62/rust-backend-framework/blob/main/docs/module.md) của framework. Tóm tắt:
 
-1. Chép `modules/notes` thành `modules/<tên>` và **xóa các file trong `modules/<tên>/migrations/`** (giữ lại thì trùng version với notes, app dừng). Đổi `name` trong `Cargo.toml` của module, tên `struct ...Module` và `fn name()`, tên bảng, permission (`<tên>:...`), namespace, job (`<tên>.…`), đường dẫn route, tên rate limit.
+1. Chép `modules/notes` thành `modules/<tên>` và **xóa các file trong `modules/<tên>/migrations/`** (giữ lại thì trùng version với notes, app dừng). Đổi `name` trong `Cargo.toml` của module, tên `struct ...Module` và `fn name()`, tên bảng, permission (`<tên>:...`), namespace, job (`<tên>.…`), đường dẫn route, tên rate limit, câu SQL trong `user_data_erasers` (xóa dữ liệu của user khi user xóa tài khoản).
 2. Migration mới đặt trong `modules/<tên>/migrations/`, tên `<YYYYMMDDHHMMSS>_<mô tả>.up.sql` và `.down.sql`. Version không được trùng giữa các module.
 3. Thêm `<tên> = { path = "modules/<tên>" }` vào `[workspace.dependencies]` của `Cargo.toml` gốc, `<tên>.workspace = true` vào `app/Cargo.toml`, và `.module(<tên>::<Tên>Module)` vào `app/src/main.rs`.
 4. Module có namespace realtime thì sinh lại cấu hình Centrifugo (mục dưới).
@@ -184,7 +199,8 @@ File này không chứa secret nên được commit.
 |---|---|
 | `password authentication failed` | `.env` được tạo lại sau khi database đã có. Init script chỉ chạy lần đầu, nên database giữ mật khẩu cũ. Xóa dữ liệu dev và tạo lại: `docker compose down -v && docker compose up -d` |
 | App báo thiếu biến môi trường | Chưa có `.env`: `bash scripts/init-env.sh` |
-| `address already in use` | Port 5432, 6379, 8000, 9999, 8081 hoặc 3000 đang bị dự án khác dùng. Tắt dự án đó (`docker compose down` ở thư mục của nó) |
+| `address already in use` | Port 5432, 6379, 8000, 8025, 9999, 8081 hoặc 3000 đang bị dự án khác dùng. Tắt dự án đó (`docker compose down` ở thư mục của nó) |
+| Đăng nhập bị `email_not_confirmed` | Chưa nhập mã trong email: xem email ở Mailpit, gọi `POST /verify` (mục Thử API) |
 | Job publish `dead` với `unknown channel` | `docker/centrifugo/centrifugo.env` cũ: sinh lại như mục trên |
 | Frontend không kết nối được WebSocket | Origin của frontend chưa có trong `CORS_ALLOWED_ORIGINS`: thêm vào, sinh lại cấu hình Centrifugo |
 

@@ -20,6 +20,8 @@ flowchart LR
         P[("Postgres :5432")]
         R[("Redis :6379")]
         AD["Adminer :8081"]
+        MP["Mailpit :8025<br/>email khi dev"]
+        MT["mail-templates<br/>mẫu email"]
     end
     A["App Axum :3000<br/>(cargo run)"]
     FE -->|"signup, token, refresh"| G
@@ -30,6 +32,8 @@ flowchart LR
     A --> P
     A --> R
     G --> P
+    G -->|SMTP| MP
+    G -->|đọc mẫu| MT
     AD --> P
 ```
 
@@ -41,6 +45,8 @@ flowchart LR
 | 5432 | Postgres | App, GoTrue, Adminer | Dữ liệu |
 | 6379 | Redis | Chỉ app | Token bị thu hồi, cache quyền, bộ đếm rate limit |
 | 8081 | Adminer | Bạn (trình duyệt) | Xem DB khi dev: server `db`, user `app_user`, database `app`, mật khẩu `APP_DB_PASSWORD` trong `.env` |
+| 8025 | Mailpit | Bạn (trình duyệt) | Xem mọi email GoTrue gửi khi dev (mã xác nhận, quên mật khẩu). Không gửi ra ngoài |
+| (nội bộ) | mail-templates | GoTrue | Phục vụ mẫu email tiếng Việt (`docker/gotrue/templates`) |
 
 - Port của app đổi bằng `PORT` trong `.env`. Port của các container đổi trong `docker-compose.yml` (mục `ports`); đổi port GoTrue, Redis, Centrifugo thì sửa luôn `GOTRUE_URL`, `REDIS_URL`, `CENTRIFUGO_API_URL` trong `.env`.
 - Mọi port chỉ mở trên `127.0.0.1`: máy khác trong mạng không gọi được.
@@ -54,6 +60,7 @@ flowchart LR
 | `GET /ready` | framework | Mọi người. DB và Redis trả lời được |
 | `GET /docs`, `GET /openapi.json` | framework | Mọi người. Swagger UI; chỉ có khi `DOCS_ENABLED` (mặc định bật khi `APP_ENV=development`) |
 | `GET /v1/auth/me` | framework | Đã đăng nhập. Thông tin user từ token |
+| `DELETE /v1/auth/me` | framework | Đã đăng nhập. Xóa tài khoản và dữ liệu của mình (202); admin cuối cùng: 409 |
 | `POST /v1/auth/logout` | framework | Đã đăng nhập. Kết thúc phiên hiện tại |
 | `GET /v1/auth/me/access` | framework | Đã đăng nhập. Role và permission của mình |
 | `GET /v1/admin/permissions` | framework | `fw.roles:manage` |
@@ -75,12 +82,16 @@ flowchart LR
 
 ## 3. Đăng nhập (GoTrue)
 
+Chi tiết từng luồng (xác nhận email, quên mật khẩu, Google, Apple, xóa tài khoản): [auth.md](auth.md).
+
 ```mermaid
 sequenceDiagram
     participant FE as Frontend
     participant G as GoTrue :9999
     participant A as App :3000
     FE->>G: POST /signup {email, password}
+    G-->>FE: email có mã 6 số
+    FE->>G: POST /verify {type: "signup", email, token}
     FE->>G: POST /token?grant_type=password
     G-->>FE: access_token (JWT, 5 phút), refresh_token
     FE->>A: GET /v1/notes, Authorization: Bearer <access_token>
@@ -92,8 +103,9 @@ sequenceDiagram
 ```
 
 - App không gọi GoTrue ở mỗi request: nó tự kiểm tra JWT bằng `JWT_SECRET`, cùng secret với GoTrue (cả hai lấy từ `.env`).
-- App gọi GoTrue khi logout, ban/unban và `create-admin`.
-- Email: `GOTRUE_MAILER_AUTOCONFIRM=true`, tài khoản được xác nhận ngay khi đăng ký. Chưa cấu hình SMTP, nên các chức năng gửi email của GoTrue (quên mật khẩu, magic link) chưa dùng được.
+- App gọi GoTrue khi logout, ban/unban, xóa tài khoản và `create-admin`.
+- Phải xác nhận email (mã 6 số hoặc link) mới đăng nhập được; khi dev, email nằm trong Mailpit. Quên mật khẩu dùng mã tương tự.
+- Mật khẩu tối thiểu 8 ký tự. Google và Apple có sẵn cấu hình, tắt mặc định.
 
 ## 4. Phân quyền
 
@@ -163,7 +175,8 @@ s.limiter.check("notes.create", principal.user_id(), Quota::per_minute(10).burst
 |---|---|---|
 | `fw.jobs.cleanup` | framework | Mỗi giờ (cron): xóa job đã xong lâu |
 | `fw.realtime.publish` | framework | Mỗi lần code gửi event realtime |
-| `fw.realtime.disconnect` | framework | Khi logout, ban: ngắt WebSocket |
+| `fw.realtime.disconnect` | framework | Khi logout, ban, xóa tài khoản: ngắt WebSocket |
+| `fw.users.delete` | framework | Khi user xóa tài khoản: xóa user trong GoTrue, dữ liệu ở mọi module, role |
 | `notes.count_words` | notes | Sau khi tạo hoặc sửa note: điền `word_count` |
 
 - Lỗi thì thử lại với backoff (mặc định 10 lượt), hết lượt thì `dead`.
@@ -238,6 +251,7 @@ Postgres
 | App | `APP_ENV`, `HOST`, `PORT` | `development`, `127.0.0.1`, `3000` |
 | Kết nối | `DATABASE_URL`, `REDIS_URL`, `GOTRUE_URL`, `CENTRIFUGO_API_URL` | Địa chỉ `127.0.0.1` vì app chạy trên máy |
 | HTTP | `CORS_ALLOWED_ORIGINS` | Centrifugo dùng cùng giá trị |
+| Xác thực (chỉ compose đọc) | `AUTH_EMAIL_AUTOCONFIRM`, `AUTH_PASSWORD_MIN_LENGTH`, `AUTH_EXTERNAL_URL`, `AUTH_SITE_URL`, `AUTH_URI_ALLOW_LIST`, `SMTP_*`, `AUTH_GOOGLE_*`, `AUTH_APPLE_*`, `AUTH_IOS_BUNDLE_ID` | [auth.md](auth.md) |
 
 Mọi biến khác có giá trị mặc định (bảng đầy đủ trong `docs/design.md` của framework); thêm vào `.env` khi cần đổi.
 
@@ -257,8 +271,9 @@ Frontend nói chuyện với 3 dịch vụ (mục 1), và mỗi dịch vụ tự
 |---|---|---|
 | 400 | `bad_request` | Lỗi của code frontend (sai kiểu, JSON hỏng) |
 | 401 | `unauthorized`, `token_expired` | Refresh token qua GoTrue rồi gọi lại; refresh lỗi thì về trang đăng nhập |
-| 401 | `session_revoked` | Phiên đã logout hoặc user bị ban: về trang đăng nhập, không refresh |
+| 401 | `session_revoked` | Phiên đã logout, user bị ban hoặc đã xóa tài khoản: về trang đăng nhập, không refresh |
 | 403 | `forbidden` | Ẩn chức năng, báo không có quyền |
+| 409 | `rbac.last_admin` | Admin cuối cùng không xóa được tài khoản hay role admin của mình |
 | 404 | `not_found` | Không có, hoặc không có quyền xem (cố ý trả 404) |
 | 422 | `validation_failed` | Hiện `details[].message` cạnh ô `details[].field` |
 | 429 | `rate_limited` | Chờ theo header `Retry-After` (giây) rồi thử lại |
@@ -272,9 +287,12 @@ Lấy từ GoTrue v2.197 đang chạy trong compose:
 | Tình huống | HTTP | Body |
 |---|---|---|
 | Đăng ký email đã có | 422 | `{"code":422,"error_code":"user_already_exists","msg":"User already registered"}` |
-| Mật khẩu dưới 6 ký tự | 422 | `{"code":422,"error_code":"weak_password","msg":"Password should be at least 6 characters.","weak_password":{"reasons":["length"]}}` |
+| Mật khẩu dưới 8 ký tự (`AUTH_PASSWORD_MIN_LENGTH`) | 422 | `{"code":422,"error_code":"weak_password","msg":"Password should be at least 8 characters.","weak_password":{"reasons":["length"]}}` |
 | Email sai định dạng | 400 | `{"code":400,"error_code":"validation_failed","msg":"Unable to validate email address: invalid format"}` |
 | Sai email hoặc mật khẩu | 400 | `{"code":400,"error_code":"invalid_credentials","msg":"Invalid login credentials"}` |
+| Đăng nhập khi chưa xác nhận email | 400 | `{"code":400,"error_code":"email_not_confirmed","msg":"Email not confirmed"}` |
+| Mã xác nhận sai, đã dùng hoặc hết hạn | 403 | `{"code":403,"error_code":"otp_expired","msg":"Token has expired or is invalid"}` |
+| Gửi lại email quá nhanh | 429 | `{"code":429,"error_code":"over_email_send_rate_limit","msg":"For security purposes, you can only request this after N seconds."}` |
 | Refresh token sai hoặc đã thu hồi (sau logout) | 400 | `{"code":400,"error_code":"validation_failed","msg":"Refresh token is not valid"}` |
 
 - Dùng `error_code` để hiện thông báo (có thể dịch), `msg` là tiếng Anh.
@@ -306,7 +324,7 @@ Framework cố ý không làm proxy cho GoTrue (`design.md`, mục 5): làm prox
 
 ## 14. Chưa có
 
-- Gửi email (SMTP cho GoTrue).
+- SMTP thật cho production (khi dev dùng Mailpit); xem [auth.md](auth.md), mục 8.
 - Lưu file: framework chỉ có trait `Storage`, chưa có implementation.
 - Dockerfile cho app; reverse proxy gom một domain.
 - CI.

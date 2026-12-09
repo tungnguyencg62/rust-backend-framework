@@ -35,6 +35,7 @@ crates/fw/
 ├── src/
 │   ├── lib.rs                 # gốc của crate: khai báo các file, re-export, prelude
 │   ├── module.rs              # struct Ctx và trait Module
+│   ├── account.rs             # DELETE /v1/auth/me và job fw.users.delete (xóa tài khoản)
 │   ├── app.rs                 # App, AppBuilder::run(): toàn bộ luồng khởi động và các lệnh
 │   ├── cli.rs                 # định nghĩa lệnh CLI (clap): serve, worker, migrate, ...
 │   ├── jobs_cli.rs            # thực thi `app jobs list|show|retry|cancel|purge-dead`
@@ -52,6 +53,7 @@ crates/fw/
 | `cli.rs` | `enum Command`, `JobsCommand`, `RealtimeCommand`, hàm `parse` | `app.rs` (đọc lệnh, `match`), `jobs_cli.rs` (`JobsCommand`) |
 | `jobs_cli.rs` | `run(pool, command)`, in bảng job | `app.rs::jobs_command` |
 | `docs.rs` | `build()` ghép OpenAPI của auth, rbac, realtime và mọi module; `router()` phục vụ `/docs`, `/openapi.json` | `app.rs::serve` |
+| `account.rs` | Route `DELETE /v1/auth/me`, job `fw.users.delete` (xóa user trong GoTrue, gọi `UserDataEraser` của mọi module, xóa role, ngắt realtime) | `app.rs::serve` (route), `app.rs::start_background` (job), `docs.rs` |
 
 ### Đầu vào là file nào
 
@@ -156,6 +158,7 @@ sequenceDiagram
 | `migrations()` | `run_migrations` | `serve`, `worker`, `migrate`, lệnh admin, `jobs` | không |
 | `routes(ctx)` | `serve` | `serve` | pool của HTTP |
 | `channel_policies(ctx)` | `serve` | `serve` | pool của HTTP |
+| `user_data_erasers(ctx)` | `start_background` (state của job `fw.users.delete`) | `serve`, `worker` | **pool của worker** |
 | `jobs(ctx)` | `start_background` | `serve`, `worker` | **pool của worker** |
 | `schedules()` | `start_background` | `serve`, `worker` | không |
 | `openapi()` | `docs::build` | `serve` khi `DOCS_ENABLED` | không |

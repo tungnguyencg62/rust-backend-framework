@@ -45,17 +45,31 @@ echo 'Admin-Passw0rd!' | cargo run -q -- create-admin --email admin@example.com
 AUTH=http://127.0.0.1:9999
 API=http://127.0.0.1:3000
 
-# Đăng ký và đăng nhập gọi thẳng GoTrue, không qua API
+# Đăng ký gọi thẳng GoTrue, không qua API. GoTrue gửi email có mã 6 số
 curl -s -X POST $AUTH/signup -H 'content-type: application/json' \
   -d '{"email":"alice@example.com","password":"Passw0rd!x"}' > /dev/null
-TOKEN=$(curl -s -X POST "$AUTH/token?grant_type=password" -H 'content-type: application/json' \
-  -d '{"email":"alice@example.com","password":"Passw0rd!x"}' | jq -r .access_token)
+
+# Khi dev, email nằm trong Mailpit: mở http://127.0.0.1:8025, hoặc lấy mã bằng API của Mailpit
+CODE=$(curl -s -G http://127.0.0.1:8025/api/v1/search --data-urlencode 'query=to:alice@example.com' \
+  | jq -r '.messages[0].ID' | xargs -I{} curl -s http://127.0.0.1:8025/api/v1/message/{} \
+  | jq -r .Text | grep -oE '^[0-9]{6}$')
+
+# Nhập mã: tài khoản được xác nhận và có phiên đăng nhập ngay
+TOKEN=$(curl -s -X POST $AUTH/verify -H 'content-type: application/json' \
+  -d "{\"type\":\"signup\",\"email\":\"alice@example.com\",\"token\":\"$CODE\"}" | jq -r .access_token)
 
 curl -s $API/v1/auth/me -H "authorization: Bearer $TOKEN" | jq          # thông tin user
 curl -s $API/v1/auth/me/access -H "authorization: Bearer $TOKEN" | jq   # role và permission
 ```
 
-Token sống 5 phút; hết hạn thì chạy lại lệnh lấy `TOKEN`.
+Token sống 5 phút. Hết hạn thì đăng nhập bằng mật khẩu:
+
+```sh
+TOKEN=$(curl -s -X POST "$AUTH/token?grant_type=password" -H 'content-type: application/json' \
+  -d '{"email":"alice@example.com","password":"Passw0rd!x"}' | jq -r .access_token)
+```
+
+Đăng nhập trước khi nhập mã sẽ bị `email_not_confirmed`. Quên mật khẩu, Google, Apple, deep link cho app mobile: `docs/auth.md` của dự án.
 
 ## 5. Gọi API của module `notes`
 
@@ -108,6 +122,7 @@ docker compose down -v    # dừng và xóa dữ liệu (DB làm lại từ đ�
 | Tài liệu | Nội dung |
 |---|---|
 | `docs/built-in.md` của dự án (bản gốc: [template/docs/built-in.md](../template/docs/built-in.md)) | Dự án có sẵn những gì: port, URL, phân quyền, middleware, job, realtime, database, CLI |
+| `docs/auth.md` của dự án (bản gốc: [template/docs/auth.md](../template/docs/auth.md)) | Đăng ký có xác nhận email, quên mật khẩu, Google, Apple, xóa tài khoản |
 | [module.md](module.md) | Cấu trúc một module, luồng request và job, sửa và thêm module |
 | [fw.md](fw.md) | Framework khởi động thế nào, gọi module lúc nào |
 | [template.md](template.md) | cargo-generate, tag phiên bản, nâng cấp framework |

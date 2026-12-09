@@ -19,7 +19,7 @@ async fn main() -> std::process::ExitCode {
 
 | Mảng | Có sẵn |
 |---|---|
-| Xác thực | Token của GoTrue (HS256), logout từng phiên, ban/unban, danh sách thu hồi trên Redis |
+| Xác thực | Token của GoTrue (HS256), xác nhận email bằng mã hoặc link (mẫu tiếng Việt), quên mật khẩu, Google và Apple (native và qua trình duyệt), logout từng phiên, ban/unban, xóa tài khoản (`DELETE /v1/auth/me`, module tự khai báo dữ liệu cần xóa), danh sách thu hồi trên Redis |
 | Phân quyền | Role và permission lưu trong DB, role `admin` và `member`, route quản trị `/v1/admin/...`, lệnh `create-admin`, `grant-role` |
 | REST | Lỗi JSON thống nhất `{error: {code, message, details, request_id}}`, validation, phân trang cursor và số trang, CORS, giới hạn body, timeout |
 | Rate limit | Sliding Window và Token Bucket (GCRA) trên Redis, theo IP hoặc theo user; Redis lỗi thì cho qua (circuit breaker) |
@@ -74,6 +74,7 @@ examples/        # dự án cũ order-api, chỉ để tham khảo
 |---|---|
 | [quickstart.md](docs/quickstart.md) | Tạo và chạy dự án đầu tiên |
 | [template/docs/built-in.md](template/docs/built-in.md) | Dự án mới có sẵn những gì: port, URL, phân quyền, middleware, job, realtime, database, CLI |
+| [template/docs/auth.md](template/docs/auth.md) | Đăng ký, xác nhận email, quên mật khẩu, Google, Apple, xóa tài khoản (cho app mobile) |
 | [module.md](docs/module.md) | Viết module: file nào làm gì, luồng request và job, sửa và thêm module |
 | [template.md](docs/template.md) | cargo-generate, tạo tag phiên bản, nâng cấp framework |
 | [fw.md](docs/fw.md) | Bên trong crate `fw`: khởi động, gọi module, chạy example để kiểm tra |
@@ -93,7 +94,7 @@ bash scripts/check-template.sh            # template sinh ra dự án biên dị
 bash scripts/dev-stack.sh up              # hạ tầng để chạy example bằng tay (docs/fw.md, mục 5)
 ```
 
-`scripts/e2e.sh` và `dev-stack.sh` dùng các port 5432, 6379, 8000, 8081, 9999 và 3000.
+`scripts/e2e.sh` và `dev-stack.sh` dùng các port 5432, 6379, 8000, 8025, 8081, 9999 và 3000.
 
 ## Phiên bản
 
