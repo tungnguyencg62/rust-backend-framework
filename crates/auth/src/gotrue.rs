@@ -60,6 +60,11 @@ struct BanRequest<'a> {
 }
 
 #[derive(Serialize)]
+struct DeleteUserRequest {
+    should_soft_delete: bool,
+}
+
+#[derive(Serialize)]
 struct CreateUserRequest<'a> {
     email: &'a str,
     password: &'a str,
@@ -142,6 +147,25 @@ impl GoTrueClient {
             return Ok(None);
         }
         Ok(Some(ensure_success(response).await?.json().await?))
+    }
+
+    /// Deletes the user for good: identities, sessions and refresh tokens go
+    /// with it. Returns `false` if GoTrue had no such user (already deleted).
+    pub async fn delete_user(&self, user_id: Uuid) -> Result<bool, GoTrueError> {
+        let response = self
+            .http
+            .delete(format!("{}/admin/users/{user_id}", self.base_url))
+            .bearer_auth(self.service_token()?)
+            .json(&DeleteUserRequest {
+                should_soft_delete: false,
+            })
+            .send()
+            .await?;
+        if response.status() == StatusCode::NOT_FOUND {
+            return Ok(false);
+        }
+        check(response).await?;
+        Ok(true)
     }
 
     async fn set_ban(&self, user_id: Uuid, duration: &str) -> Result<(), GoTrueError> {

@@ -284,10 +284,10 @@ App Store và Google Play yêu cầu app có tạo tài khoản phải cho ngư�
 - Module khai báo cách xóa dữ liệu của mình:
   ```rust
   fn user_data_erasers(&self, ctx: &Ctx) -> Vec<Arc<dyn UserDataEraser>> {
-      vec![UserDataEraser::sql("DELETE FROM notes WHERE owner_id = $1")]
+      vec![erase_sql("DELETE FROM notes WHERE owner_id = $1")]
   }
   ```
-  Trait `UserDataEraser` (`erase(user_id, &mut PgConnection)`) nằm trong `fw-auth`, để crate khác của framework (push notification ở Phase 9) cũng dùng được.
+  Trait `UserDataEraser` (`erase(user_id, &mut PgConnection)`, cho logic tùy ý) và `erase_sql(...)` (một câu SQL, `$1` là user id) nằm trong `fw-auth`, để crate khác của framework (push notification ở Phase 9) cũng dùng được.
 - Đăng ký lại bằng cùng email sau khi xóa tạo user mới với id mới.
 
 ### Ghi chú cho docker-compose (Phase 7)

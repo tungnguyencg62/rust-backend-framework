@@ -125,6 +125,16 @@ impl Auth {
         Ok(())
     }
 
+    /// Rejects every token of the user from now on (revocation list), without
+    /// telling GoTrue. Used when an account is being deleted.
+    pub async fn revoke_user(&self, user_id: Uuid) -> Result<(), AuthError> {
+        self.inner
+            .revocation
+            .revoke_user(user_id, self.inner.config.revocation_ttl())
+            .await?;
+        Ok(())
+    }
+
     /// Lifts a ban in GoTrue, then removes the user from the revocation list.
     pub async fn unban_user(&self, user_id: Uuid) -> Result<(), AuthError> {
         self.inner.gotrue.unban_user(user_id).await?;

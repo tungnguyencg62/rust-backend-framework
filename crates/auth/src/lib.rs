@@ -9,6 +9,7 @@
 
 pub mod claims;
 pub mod config;
+pub mod erase;
 pub mod error;
 pub mod extractor;
 pub mod gotrue;
@@ -20,6 +21,7 @@ mod user;
 
 pub use claims::{Claims, JwtVerifier, TokenError};
 pub use config::{AuthConfig, FailMode};
+pub use erase::{SqlEraser, UserDataEraser, erase_sql};
 pub use error::AuthError;
 pub use gotrue::{GoTrueClient, GoTrueError};
 pub use hooks::AuthHooks;

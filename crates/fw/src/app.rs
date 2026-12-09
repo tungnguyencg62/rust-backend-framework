@@ -212,6 +212,7 @@ impl AppBuilder {
         ];
         let mut router = health::router(checks)
             .merge(fw_auth::routes::router())
+            .merge(crate::account::router(ctx.db.clone(), ctx.auth.clone()))
             .merge(fw_rbac::routes::router());
         for module in &self.modules {
             router = router.merge(module.routes(ctx));
@@ -366,9 +367,26 @@ impl AppBuilder {
             jobs: Jobs::new(pool.clone()),
             ..ctx.clone()
         };
+        let erasers = self
+            .modules
+            .iter()
+            .flat_map(|m| {
+                m.user_data_erasers(&jobs_ctx)
+                    .into_iter()
+                    .map(move |e| (m.name(), e))
+            })
+            .collect();
+        let deleter = crate::account::Deleter {
+            db: pool.clone(),
+            gotrue: ctx.auth.gotrue().clone(),
+            rbac: ctx.rbac.clone(),
+            realtime: ctx.realtime.clone(),
+            erasers: Arc::new(erasers),
+        };
         let handlers = fw_jobs::builtin::handlers(&jobs_config)
             .into_iter()
             .chain(fw_realtime::jobs::handlers(&ctx.realtime))
+            .chain([crate::account::handler(deleter)])
             .map(|h| (FRAMEWORK_SOURCE, h))
             .chain(
                 self.modules

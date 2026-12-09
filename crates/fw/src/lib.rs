@@ -27,6 +27,7 @@
 //! Feature `openapi` adds [`Module::openapi`], `/openapi.json` and a
 //! Swagger UI at `/docs`.
 
+mod account;
 mod app;
 mod cli;
 #[cfg(feature = "openapi")]
@@ -46,7 +47,7 @@ pub use fw_rbac as rbac;
 pub use fw_realtime as realtime;
 pub use fw_storage as storage;
 
-pub use fw_auth::AuthUser;
+pub use fw_auth::{AuthUser, SqlEraser, UserDataEraser, erase_sql};
 pub use fw_kernel::error::AppResult;
 pub use fw_kernel::{AppError, FieldError};
 pub use fw_rbac::{Permission, Principal};
@@ -62,6 +63,7 @@ pub use utoipa;
 pub mod prelude {
     pub use crate::{
         App, AppError, AppResult, AuthUser, Ctx, FieldError, Module, Permission, Principal,
+        UserDataEraser, erase_sql,
     };
     pub use fw_http::{
         CursorPage, CursorParams, Json, OffsetPage, OffsetParams, Path, Query, Quota, RateLimit,

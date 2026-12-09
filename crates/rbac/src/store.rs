@@ -2,7 +2,7 @@
 //! also invalidates the cache.
 
 use serde::{Deserialize, Serialize};
-use sqlx::PgPool;
+use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
 use crate::MEMBER_ROLE;
@@ -260,6 +260,35 @@ pub async fn remove_role(db: &PgPool, user_id: Uuid, role: &str) -> Result<(), R
 
     tx.commit().await?;
     Ok(())
+}
+
+/// True if `user_id` is the only holder of the superuser roles. Locks the
+/// superuser roles until the transaction ends, like [`remove_role`], so two
+/// admins deleting their accounts at the same time cannot both pass.
+pub async fn is_last_superuser(conn: &mut PgConnection, user_id: Uuid) -> Result<bool, RbacError> {
+    let superuser_roles: Vec<String> =
+        sqlx::query_scalar("SELECT name FROM fw.roles WHERE is_superuser FOR UPDATE")
+            .fetch_all(&mut *conn)
+            .await?;
+    let (mine, others): (i64, i64) = sqlx::query_as(
+        "SELECT count(*) FILTER (WHERE user_id = $1), count(*) FILTER (WHERE user_id <> $1)
+         FROM fw.user_roles WHERE role_name = ANY($2)",
+    )
+    .bind(user_id)
+    .bind(&superuser_roles)
+    .fetch_one(&mut *conn)
+    .await?;
+    Ok(mine > 0 && others == 0)
+}
+
+/// Removes every role of a deleted user. Call
+/// [`Rbac::invalidate_cache`](crate::Rbac::invalidate_cache) after commit.
+pub async fn delete_user_roles(conn: &mut PgConnection, user_id: Uuid) -> Result<u64, RbacError> {
+    let result = sqlx::query("DELETE FROM fw.user_roles WHERE user_id = $1")
+        .bind(user_id)
+        .execute(conn)
+        .await?;
+    Ok(result.rows_affected())
 }
 
 /// Result of [`sync_permissions`].

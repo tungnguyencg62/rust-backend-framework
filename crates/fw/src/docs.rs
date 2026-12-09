@@ -33,6 +33,7 @@ pub fn build(name: &str, version: &str, modules: &[Box<dyn Module>], realtime: b
         .components(Some(components))
         .build();
     doc.merge(fw_auth::routes::openapi());
+    doc.merge(crate::account::openapi());
     doc.merge(fw_rbac::routes::openapi());
     if realtime {
         doc.merge(fw_realtime::routes::openapi());

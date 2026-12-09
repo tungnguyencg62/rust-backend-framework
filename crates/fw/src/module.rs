@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use axum::Router;
-use fw_auth::Auth;
+use fw_auth::{Auth, UserDataEraser};
 use fw_http::RateLimiter;
 use fw_jobs::{JobHandler, Jobs, Schedule};
 use fw_kernel::KernelConfig;
@@ -95,6 +95,19 @@ pub trait Module: Send + Sync + 'static {
     /// Who may subscribe to channels of the module's namespaces. A namespace
     /// without a policy cannot be subscribed to by clients.
     fn channel_policies(&self, ctx: &Ctx) -> Vec<ChannelPolicy> {
+        let _ = ctx;
+        Vec::new()
+    }
+
+    /// How to delete what the module stores about a user when their account
+    /// is deleted (`DELETE /v1/auth/me`), e.g.
+    /// `vec![erase_sql("DELETE FROM notes WHERE owner_id = $1")]`.
+    ///
+    /// Every eraser of every module runs in one transaction of the job
+    /// `fw.users.delete`, retried until it succeeds, so erasers must be
+    /// idempotent. `ctx` uses the worker's pool; called only in processes that
+    /// run jobs.
+    fn user_data_erasers(&self, ctx: &Ctx) -> Vec<Arc<dyn UserDataEraser>> {
         let _ = ctx;
         Vec::new()
     }

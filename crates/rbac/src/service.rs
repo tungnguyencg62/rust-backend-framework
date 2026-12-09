@@ -165,6 +165,12 @@ impl Rbac {
         Ok(report)
     }
 
+    /// Makes every cached access entry unreachable, after changes made
+    /// outside this type (e.g. [`store::delete_user_roles`]).
+    pub async fn invalidate_cache(&self) {
+        self.invalidate().await;
+    }
+
     /// Makes every cached entry unreachable. On failure the increment is
     /// retried by later [`access`](Self::access) calls, which bypass the cache
     /// meanwhile.
