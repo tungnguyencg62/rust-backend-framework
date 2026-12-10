@@ -43,6 +43,7 @@ pub use fw_auth as auth;
 pub use fw_http as http;
 pub use fw_jobs as jobs;
 pub use fw_kernel as kernel;
+pub use fw_push as push;
 pub use fw_rbac as rbac;
 pub use fw_realtime as realtime;
 pub use fw_storage as storage;
@@ -70,6 +71,7 @@ pub mod prelude {
         ValidatedJson, ValidatedQuery,
     };
     pub use fw_jobs::{Enqueue, Job, JobContext, JobError, JobHandler, Schedule};
+    pub use fw_push::PushMessage;
     pub use fw_realtime::{Channel, ChannelPolicy, Decision, Event, Namespace};
     pub use sqlx::migrate::Migrator;
 }

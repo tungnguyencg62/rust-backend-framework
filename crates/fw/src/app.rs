@@ -58,6 +58,8 @@ pub enum Error {
     Namespaces(#[from] NamespaceError),
     #[error("cannot initialize realtime")]
     Realtime(#[source] SetupError),
+    #[error("cannot initialize push notifications")]
+    Push(#[source] fw_push::SetupError),
     #[error("GoTrue request failed")]
     GoTrue(#[source] GoTrueError),
     #[error("{0}")]
@@ -180,6 +182,7 @@ impl AppBuilder {
         let rbac_config = RbacConfig::from_env()?;
         let http_config = HttpConfig::from_env()?;
         let realtime_config = RealtimeConfig::from_env(self.name, &auth_config.jwt_secret)?;
+        let push_config = fw_push::PushConfig::from_env()?;
         let jobs_config = if with_jobs {
             Some(JobsConfig::from_env()?)
         } else {
@@ -191,7 +194,14 @@ impl AppBuilder {
 
         let mode = if with_jobs { "api+jobs" } else { "api" };
         let services = self
-            .start(config, mode, auth_config, rbac_config, realtime_config)
+            .start(
+                config,
+                mode,
+                auth_config,
+                rbac_config,
+                realtime_config,
+                push_config,
+            )
             .await?;
         self.sync_permissions(&services.ctx.rbac).await?;
         let namespaces = Arc::new(self.namespaces(&services.ctx)?);
@@ -217,6 +227,9 @@ impl AppBuilder {
         for module in &self.modules {
             router = router.merge(module.routes(ctx));
         }
+        if let Some(push_routes) = fw_push::routes::router(&ctx.push) {
+            router = router.merge(push_routes);
+        }
         if let Some(realtime_routes) =
             fw_realtime::routes::router(&ctx.realtime, namespaces.clone())
         {
@@ -235,6 +248,7 @@ impl AppBuilder {
                 self.version,
                 &self.modules,
                 ctx.realtime.is_enabled(),
+                ctx.push.is_enabled(),
             );
             router = router.merge(crate::docs::router(doc));
             tracing::info!("API docs at /docs, document at /openapi.json");
@@ -274,8 +288,16 @@ impl AppBuilder {
         let rbac_config = RbacConfig::from_env()?;
         let jobs_config = JobsConfig::from_env()?;
         let realtime_config = RealtimeConfig::from_env(self.name, &auth_config.jwt_secret)?;
+        let push_config = fw_push::PushConfig::from_env()?;
         let services = self
-            .start(config, "jobs", auth_config, rbac_config, realtime_config)
+            .start(
+                config,
+                "jobs",
+                auth_config,
+                rbac_config,
+                realtime_config,
+                push_config,
+            )
             .await?;
         let background = self.start_background(&services, jobs_config).await?;
         services.ctx.shutdown.cancelled().await;
@@ -293,6 +315,7 @@ impl AppBuilder {
         auth_config: AuthConfig,
         rbac_config: RbacConfig,
         realtime_config: Option<RealtimeConfig>,
+        push_config: Option<fw_push::PushConfig>,
     ) -> Result<Services, Error> {
         tracing::info!(
             app = self.name,
@@ -318,13 +341,22 @@ impl AppBuilder {
         let realtime = Realtime::from_config(realtime_config).map_err(Error::Realtime)?;
         log_realtime(&realtime);
         let revocation = Arc::new(RedisRevocationStore::new(redis_guard.clone()));
-        let mut auth = Auth::new(auth_config, revocation).map_err(Error::Auth)?;
+        let push = fw_push::Push::from_config(push_config, pool.clone()).map_err(Error::Push)?;
+        log_push(&push);
+        // Devices are removed on logout and ban even while push is disabled:
+        // they may have been registered when it was enabled.
+        let mut hooks: Vec<Arc<dyn fw_auth::AuthHooks>> = vec![Arc::new(
+            fw_push::RemoveDevicesOnAuthEvents::new(pool.clone()),
+        )];
         if realtime.is_enabled() {
-            auth = auth.with_hooks(vec![Arc::new(DisconnectOnAuthEvents::new(
+            hooks.push(Arc::new(DisconnectOnAuthEvents::new(
                 realtime.clone(),
                 pool.clone(),
-            ))]);
+            )));
         }
+        let auth = Auth::new(auth_config, revocation)
+            .map_err(Error::Auth)?
+            .with_hooks(hooks);
         let rbac = Rbac::new(pool.clone(), redis_guard.clone(), rbac_config);
         let rate_limiter = RateLimiter::new(redis_guard.clone());
 
@@ -340,6 +372,7 @@ impl AppBuilder {
             rate_limiter,
             jobs: Jobs::new(pool),
             realtime,
+            push,
             config: Arc::new(config),
             shutdown: shutdown_token,
         };
@@ -367,14 +400,15 @@ impl AppBuilder {
             jobs: Jobs::new(pool.clone()),
             ..ctx.clone()
         };
-        let erasers = self
-            .modules
-            .iter()
-            .flat_map(|m| {
+        let framework_erasers: Vec<(&'static str, Arc<dyn fw_auth::UserDataEraser>)> =
+            vec![(FRAMEWORK_SOURCE, Arc::new(fw_push::EraseDevices))];
+        let erasers = framework_erasers
+            .into_iter()
+            .chain(self.modules.iter().flat_map(|m| {
                 m.user_data_erasers(&jobs_ctx)
                     .into_iter()
                     .map(move |e| (m.name(), e))
-            })
+            }))
             .collect();
         let deleter = crate::account::Deleter {
             db: pool.clone(),
@@ -386,6 +420,7 @@ impl AppBuilder {
         let handlers = fw_jobs::builtin::handlers(&jobs_config)
             .into_iter()
             .chain(fw_realtime::jobs::handlers(&ctx.realtime))
+            .chain(fw_push::jobs::handlers(&ctx.push))
             .chain([crate::account::handler(deleter)])
             .map(|h| (FRAMEWORK_SOURCE, h))
             .chain(
@@ -396,6 +431,7 @@ impl AppBuilder {
         let registry = Registry::new(handlers)?;
         let schedules = fw_jobs::builtin::schedules()
             .into_iter()
+            .chain(fw_push::jobs::schedules())
             .map(|s| (FRAMEWORK_SOURCE, s))
             .chain(
                 self.modules
@@ -583,6 +619,7 @@ impl AppBuilder {
         let mut set = MigrationSet::new();
         set.add(FRAMEWORK_SOURCE, &fw_rbac::MIGRATOR)?;
         set.add(FRAMEWORK_SOURCE, &fw_jobs::MIGRATOR)?;
+        set.add(FRAMEWORK_SOURCE, &fw_push::MIGRATOR)?;
         for module in &self.modules {
             if let Some(migrator) = module.migrations() {
                 set.add(module.name(), migrator)?;
@@ -672,6 +709,17 @@ fn log_realtime(realtime: &Realtime) {
             tracing::warn!(error = %e, "Centrifugo is not reachable; realtime events will be retried");
         }
     });
+}
+
+fn log_push(push: &fw_push::Push) {
+    match push.config() {
+        Some(config) => tracing::info!(
+            project_id = %config.credentials.project_id,
+            fcm_endpoint = %config.fcm_endpoint,
+            "push notifications enabled"
+        ),
+        None => tracing::info!("push notifications disabled (PUSH_FCM_CREDENTIALS_FILE not set)"),
+    }
 }
 
 fn log_http_config(config: &HttpConfig) {

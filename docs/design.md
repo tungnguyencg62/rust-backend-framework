@@ -44,7 +44,7 @@ Trait `Module` cần nhắc tới kiểu của nhiều crate (`Permission` của
 
 ### Trait Module
 
-Mọi Business Module đăng ký với framework qua một trait. Module nhận `Ctx`, tự tạo state riêng và trả về `Router` đã gắn state. Không có một `AppState` chung chứa mọi thứ. `Ctx` có `db`, `redis`, `redis_guard`, `auth`, `rbac`, `rate_limiter`, `jobs`, `realtime`, `config`, `shutdown`. `ctx.realtime` luôn có mặt; khi realtime tắt, mọi hàm của nó không làm gì (mục 9).
+Mọi Business Module đăng ký với framework qua một trait. Module nhận `Ctx`, tự tạo state riêng và trả về `Router` đã gắn state. Không có một `AppState` chung chứa mọi thứ. `Ctx` có `db`, `redis`, `redis_guard`, `auth`, `rbac`, `rate_limiter`, `jobs`, `realtime`, `push`, `config`, `shutdown`. `ctx.realtime` và `ctx.push` luôn có mặt; khi tắt, mọi hàm của chúng không làm gì (mục 9, 9b).
 
 Mọi method trừ `name` đều có mặc định. Phiên bản framework sau thêm method mới luôn kèm mặc định, nên module cũ vẫn biên dịch được. Bản hiện tại có `name`, `routes`, `migrations`, `permissions`, `jobs`, `schedules`, `namespaces`, `channel_policies`, `openapi`.
 

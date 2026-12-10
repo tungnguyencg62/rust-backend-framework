@@ -995,6 +995,7 @@ dependencies = [
  "fw-http",
  "fw-jobs",
  "fw-kernel",
+ "fw-push",
  "fw-rbac",
  "fw-realtime",
  "fw-storage",

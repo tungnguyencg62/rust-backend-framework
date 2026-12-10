@@ -16,6 +16,7 @@ openapi = [
     "fw-http/openapi",
     "fw-rbac/openapi",
     "fw-realtime/openapi",
+    "fw-push/openapi",
     "dep:utoipa",
     "dep:utoipa-swagger-ui",
 ]
@@ -27,6 +28,7 @@ fw-jobs.workspace = true
 fw-kernel.workspace = true
 fw-rbac.workspace = true
 fw-realtime.workspace = true
+fw-push.workspace = true
 fw-storage.workspace = true
 
 axum.workspace = true

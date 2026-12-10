@@ -6,6 +6,7 @@ use fw_http::RateLimiter;
 use fw_jobs::{JobHandler, Jobs, Schedule};
 use fw_kernel::KernelConfig;
 use fw_kernel::redis::RedisGuard;
+use fw_push::Push;
 use fw_rbac::{Permission, Rbac};
 use fw_realtime::{ChannelPolicy, Namespace, Realtime};
 use redis::aio::ConnectionManager;
@@ -36,6 +37,8 @@ pub struct Ctx {
     pub jobs: Jobs,
     /// Publishes realtime events. Does nothing when realtime is disabled.
     pub realtime: Realtime,
+    /// Sends push notifications. Does nothing when push is disabled.
+    pub push: Push,
     pub config: Arc<KernelConfig>,
     /// Cancelled when the application starts shutting down. Long-running
     /// tasks started by a module should stop when it fires.

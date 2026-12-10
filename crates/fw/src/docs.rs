@@ -12,7 +12,13 @@ use crate::Module;
 /// reference it with `security(("bearer_auth" = []))`.
 pub const BEARER_AUTH: &str = "bearer_auth";
 
-pub fn build(name: &str, version: &str, modules: &[Box<dyn Module>], realtime: bool) -> OpenApi {
+pub fn build(
+    name: &str,
+    version: &str,
+    modules: &[Box<dyn Module>],
+    realtime: bool,
+    push: bool,
+) -> OpenApi {
     let components = ComponentsBuilder::new()
         .security_scheme(
             BEARER_AUTH,
@@ -37,6 +43,9 @@ pub fn build(name: &str, version: &str, modules: &[Box<dyn Module>], realtime: b
     doc.merge(fw_rbac::routes::openapi());
     if realtime {
         doc.merge(fw_realtime::routes::openapi());
+    }
+    if push {
+        doc.merge(fw_push::routes::openapi());
     }
 
     for module in modules {
