@@ -25,6 +25,7 @@ async fn main() -> std::process::ExitCode {
 | Rate limit | Sliding Window và Token Bucket (GCRA) trên Redis, theo IP hoặc theo user; Redis lỗi thì cho qua (circuit breaker) |
 | Job nền | Hàng đợi trên PostgreSQL, đẩy job trong cùng transaction, thử lại có backoff, timeout, độ ưu tiên, cron, CLI `jobs` |
 | Realtime | Centrifugo: publish qua outbox, channel riêng của từng user, policy cho subscribe, cấu hình Centrifugo sinh từ code; logout và ban ngắt WebSocket |
+| Push notification | Firebase Cloud Messaging cho Android và iOS (tùy chọn): thiết bị gắn với phiên đăng nhập, gửi qua outbox, xóa token chết, thử lại đúng thiết bị lỗi, dọn thiết bị cũ |
 | Database | Migration của framework và mọi module gộp thành một chuỗi, chạy lúc khởi động |
 | Vận hành | `/health`, `/ready`, log JSON có request id, tắt êm (graceful shutdown), OpenAPI và Swagger UI |
 | Lưu file | Chỉ có trait `Storage` (giữ chỗ) |
@@ -51,7 +52,8 @@ flowchart BT
     storage[fw-storage] --> kernel
     rbac[fw-rbac] --> auth & http & kernel
     realtime[fw-realtime] --> auth & http & jobs & rbac & kernel
-    fw["fw: App, Module, Ctx, CLI"] --> kernel & auth & http & jobs & rbac & realtime & storage
+    push[fw-push] --> auth & http & jobs & kernel
+    fw["fw: App, Module, Ctx, CLI"] --> kernel & auth & http & jobs & rbac & realtime & push & storage
     app["dự án của bạn: app/ + modules/*"] --> fw
 ```
 
@@ -75,6 +77,7 @@ examples/        # dự án cũ order-api, chỉ để tham khảo
 | [quickstart.md](docs/quickstart.md) | Tạo và chạy dự án đầu tiên |
 | [template/docs/built-in.md](template/docs/built-in.md) | Dự án mới có sẵn những gì: port, URL, phân quyền, middleware, job, realtime, database, CLI |
 | [template/docs/auth.md](template/docs/auth.md) | Đăng ký, xác nhận email, quên mật khẩu, Google, Apple, xóa tài khoản (cho app mobile) |
+| [template/docs/push.md](template/docs/push.md) | Push notification: tạo project Firebase từng bước, đặt file ở đâu, app mobile, gửi từ module |
 | [module.md](docs/module.md) | Viết module: file nào làm gì, luồng request và job, sửa và thêm module |
 | [template.md](docs/template.md) | cargo-generate, tạo tag phiên bản, nâng cấp framework |
 | [fw.md](docs/fw.md) | Bên trong crate `fw`: khởi động, gọi module, chạy example để kiểm tra |

@@ -17,7 +17,8 @@ flowchart BT
     storage[fw-storage<br/>trait Storage] --> kernel
     rbac[fw-rbac<br/>role, permission, Principal, route admin] --> auth & http & kernel
     realtime[fw-realtime<br/>Centrifugo, token, publish] --> auth & http & jobs & rbac & kernel
-    fw["fw<br/>App, Module, Ctx, CLI, OpenAPI"] --> kernel & auth & http & jobs & rbac & realtime & storage
+    push[fw-push<br/>FCM, thiết bị, gửi qua outbox] --> auth & http & jobs & kernel
+    fw["fw<br/>App, Module, Ctx, CLI, OpenAPI"] --> kernel & auth & http & jobs & rbac & realtime & push & storage
     app["dự án: app/ + modules/*"] --> fw
 ```
 
@@ -134,7 +135,7 @@ sequenceDiagram
     ST->>ST: redis::connect, RedisGuard (timeout + breaker)
     ST->>ST: Realtime, Auth (+ hook ngắt Centrifugo), Rbac, RateLimiter
     ST->>ST: bắt tín hiệu Ctrl+C/SIGTERM → CancellationToken
-    ST-->>S: Ctx { db, redis, redis_guard, auth, rbac, rate_limiter, jobs, realtime, config, shutdown }
+    ST-->>S: Ctx { db, redis, redis_guard, auth, rbac, rate_limiter, jobs, realtime, push, config, shutdown }
     S->>M: permissions()
     S->>S: sync_permissions: ghi permission mới vào fw.permissions
     S->>M: channel_policies(ctx)
@@ -143,7 +144,7 @@ sequenceDiagram
     BG->>M: jobs(ctx_của_worker), schedules()
     BG->>BG: Registry (job của fw + module), Schedules, spawn Worker và Scheduler
     S->>M: routes(ctx)
-    S->>S: ghép route: /health /ready + /v1/auth + /v1/admin + module + /v1/realtime + /docs
+    S->>S: ghép route: /health /ready + /v1/auth + /v1/admin + module + /v1/push + /v1/realtime + /docs
     S->>S: bọc middleware, server::serve (chạy tới khi có tín hiệu tắt)
     S->>S: tắt: dừng nhận request, chờ request đang chạy, dừng worker, đóng pool
 ```

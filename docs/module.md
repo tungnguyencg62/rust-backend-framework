@@ -161,6 +161,7 @@ Nguyên tắc chung: xác định thay đổi thuộc tầng nào (bảng dướ
 | Route, JSON vào/ra, validation độ dài | `http.rs` |
 | Việc chạy nền | `jobs.rs`, đăng ký ở `lib.rs::jobs`, đẩy ở `application.rs` |
 | Event realtime | `application.rs`; namespace mới ở `lib.rs` |
+| Push notification | `application.rs` (`self.push.send`) |
 | Bảng mới có dữ liệu của user | migration, và thêm câu xóa vào `lib.rs::user_data_erasers` |
 
 ### Ví dụ 1: thêm field `pinned` (ghim note)
@@ -236,6 +237,23 @@ fn user_data_erasers(&self, _ctx: &Ctx) -> Vec<Arc<dyn UserDataEraser>> {
 - `$1` là user id. Câu xóa phải chạy lại được nhiều lần (job có thể chạy lại cả transaction).
 - Dữ liệu ở ngoài Postgres (file, chỉ mục tìm kiếm): tự cài trait `UserDataEraser` (`async fn erase(&self, user_id, conn)`).
 - Quên khai báo thì dữ liệu của user còn lại sau khi tài khoản bị xóa; app vẫn chạy, nên đây là việc phải tự kiểm tra khi thêm bảng.
+
+### Ví dụ 7: gửi push notification
+
+`NoteService` đã có `push` (tạo từ `ctx.push` trong `lib.rs::service`). Gửi trong transaction của thay đổi, như job và realtime:
+
+```rust
+// application.rs
+let message = PushMessage::new("notes.shared", "Có người chia sẻ ghi chú", format!("\"{}\"", note.title))
+    .and_then(|m| m.data("note_id", note.id.to_string()))
+    .map_err(AppError::internal)?;
+self.push.send(&mut tx, recipient_id, message).await?;
+tx.commit().await?;
+```
+
+- `category` (`notes.shared`) theo dạng `<module>.<việc>`; app mobile đọc nó ở `data.event`.
+- Push tắt (chưa có file Firebase) thì lệnh gửi không làm gì: không cần `if`.
+- Ví dụ có sẵn: `push_if_moderated` trong `application.rs`. Firebase và phía app mobile: `docs/push.md` của dự án.
 ## 5. Thêm module mới
 
 Ví dụ thêm module `tasks`.

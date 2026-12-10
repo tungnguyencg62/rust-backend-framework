@@ -1,6 +1,6 @@
 # {{project-name}}
 
-Ứng dụng REST API tạo từ template của [rust-backend-framework](https://github.com/tungnguyencg62/rust-backend-framework). Có sẵn đăng nhập (GoTrue), phân quyền, background job, realtime (Centrifugo) và module mẫu `notes`.
+Ứng dụng REST API tạo từ template của [rust-backend-framework](https://github.com/tungnguyencg62/rust-backend-framework). Có sẵn đăng nhập (GoTrue), phân quyền, background job, realtime (Centrifugo), push notification (Firebase, tắt mặc định) và module mẫu `notes`.
 
 **Dự án đã có sẵn những gì** (dịch vụ và port, mọi URL, phân quyền, middleware, Redis, rate limit, job, realtime, database, CLI): [docs/built-in.md](docs/built-in.md).
 
@@ -84,6 +84,10 @@ Xóa tài khoản (cùng mọi note của user): `curl -s -X DELETE $API/v1/auth
 
 Quên mật khẩu, Google, Apple, deep link cho app mobile: [docs/auth.md](docs/auth.md).
 
+## Push notification
+
+Tắt mặc định. Tạo project Firebase, đặt file service account vào `secrets/firebase-service-account.json`, bỏ `#` ở dòng `PUSH_FCM_CREDENTIALS_FILE` trong `.env`, khởi động lại. Từng bước, kể cả phần app mobile: [docs/push.md](docs/push.md).
+
 ## Realtime
 
 Frontend dùng [centrifuge-js](https://github.com/centrifugal/centrifuge-js). Mỗi user tự động nhận event trên channel riêng `user:#<user_id>`. Module `notes` gửi:
@@ -147,6 +151,8 @@ Không cần realtime thì xóa `CENTRIFUGO_API_URL` khỏi `.env`; các lệnh 
 ├── scripts/init-env.sh
 ├── docs/built-in.md      # những gì framework có sẵn
 ├── docs/auth.md          # đăng ký, xác nhận email, Google, Apple, xóa tài khoản
+├── docs/push.md          # push notification: tạo project Firebase, app mobile, gửi từ module
+├── secrets/              # file bí mật khi dev (service account Firebase), không commit
 ├── app/src/main.rs       # đăng ký các module
 └── modules/
     └── notes/            # module mẫu

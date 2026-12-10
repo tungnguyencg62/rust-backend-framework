@@ -1,6 +1,6 @@
 # Có sẵn trong dự án
 
-`app/src/main.rs` chỉ có vài dòng vì gần như mọi thứ chạy bên trong `.run()`, tức code của framework. Module `modules/notes` chỉ là phần nghiệp vụ mẫu. Tài liệu này liệt kê những gì dự án vừa tạo đã có mà không cần viết code: dịch vụ và port, URL, đăng nhập, phân quyền, middleware, Redis, rate limit, job, realtime, database, CLI, và lỗi đến từ đâu. Các phần có sẵn được bật và chỉnh bằng `.env`.
+`app/src/main.rs` chỉ có vài dòng vì gần như mọi thứ chạy bên trong `.run()`, tức code của framework. Module `modules/notes` chỉ là phần nghiệp vụ mẫu. Tài liệu này liệt kê những gì dự án vừa tạo đã có mà không cần viết code: dịch vụ và port, URL, đăng nhập, phân quyền, middleware, Redis, rate limit, job, realtime, push notification, database, CLI, và lỗi đến từ đâu. Các phần có sẵn được bật và chỉnh bằng `.env`.
 
 Tài liệu khác:
 - `README.md` của dự án: cách chạy, thử API, thêm module.
@@ -29,6 +29,7 @@ flowchart LR
     FE -->|"ws://.../connection/websocket"| C
     A -->|"kiểm tra JWT bằng JWT_SECRET;<br/>gọi GoTrue khi logout, ban, create-admin"| G
     A -->|"publish, disconnect"| C
+    A -->|"push (khi bật)"| FCM["FCM (Google)<br/>→ Android, iOS"]
     A --> P
     A --> R
     G --> P
@@ -72,6 +73,8 @@ flowchart LR
 | `POST /v1/admin/users/{id}/ban`, `/unban` | framework | `fw.users:ban` |
 | `POST /v1/realtime/token` | framework | Đã đăng nhập. Token kết nối WebSocket; chỉ có khi `.env` có `CENTRIFUGO_API_URL` |
 | `POST /v1/realtime/subscribe-token` | framework | Đã đăng nhập. Token subscribe một channel; như trên |
+| `PUT, DELETE /v1/push/devices/{token}` | framework | Đã đăng nhập. Đăng ký, hủy thiết bị nhận push; chỉ có khi `.env` có `PUSH_FCM_CREDENTIALS_FILE` |
+| `GET /v1/push/devices` | framework | Đã đăng nhập. Thiết bị của mình; như trên |
 | `GET, POST /v1/notes` | module notes | Đã đăng nhập. Danh sách note của mình (cursor), tạo note |
 | `GET /v1/notes/by-page` | module notes | Đã đăng nhập. Danh sách theo số trang |
 | `GET, PATCH, DELETE /v1/notes/{id}` | module notes | Chủ note, hoặc người có `notes:manage` |
@@ -176,7 +179,9 @@ s.limiter.check("notes.create", principal.user_id(), Quota::per_minute(10).burst
 | `fw.jobs.cleanup` | framework | Mỗi giờ (cron): xóa job đã xong lâu |
 | `fw.realtime.publish` | framework | Mỗi lần code gửi event realtime |
 | `fw.realtime.disconnect` | framework | Khi logout, ban, xóa tài khoản: ngắt WebSocket |
-| `fw.users.delete` | framework | Khi user xóa tài khoản: xóa user trong GoTrue, dữ liệu ở mọi module, role |
+| `fw.users.delete` | framework | Khi user xóa tài khoản: xóa user trong GoTrue, dữ liệu ở mọi module, role, thiết bị push |
+| `fw.push.send` | framework | Mỗi lần code gửi push: gửi tới mọi thiết bị của user, xóa token chết, thử lại thiết bị lỗi tạm thời |
+| `fw.push.cleanup` | framework | Mỗi ngày 04:00 UTC (cron): xóa thiết bị không đăng ký lại sau 60 ngày |
 | `notes.count_words` | notes | Sau khi tạo hoặc sửa note: điền `word_count` |
 
 - Lỗi thì thử lại với backoff (mặc định 10 lượt), hết lượt thì `dead`.
@@ -212,6 +217,14 @@ sequenceDiagram
 - Event là tín hiệu có thay đổi, không đảm bảo thứ tự: khi nhận thì tải lại dữ liệu qua REST.
 - Cấu hình namespace của Centrifugo nằm trong `docker/centrifugo/centrifugo.env`, sinh từ code bằng `cargo run -- realtime config > docker/centrifugo/centrifugo.env`. Chạy lại khi thêm namespace hoặc đổi `CORS_ALLOWED_ORIGINS`.
 
+## 9b. Push notification (FCM)
+
+**Tắt mặc định.** Bật bằng file service account của Firebase: tạo project Firebase, đặt file vào `secrets/firebase-service-account.json`, bỏ `#` ở dòng `PUSH_FCM_CREDENTIALS_FILE` trong `.env`. Hướng dẫn từng bước: [push.md](push.md).
+
+- App mobile gửi token của Firebase SDK lên `PUT /v1/push/devices/{token}`; thiết bị gắn với phiên đăng nhập (logout, ban, xóa tài khoản thì bị xóa).
+- Module gửi bằng `ctx.push.send(&mut tx, user_id, PushMessage::new(...))`; `notes` gửi khi quản trị viên sửa hoặc xóa note của người khác.
+- Khi tắt: không có route `/v1/push/*`, lệnh gửi không làm gì.
+
 ## 10. Database
 
 ```
@@ -221,7 +234,8 @@ Postgres
     ├── schema "fw"                      ← framework
     │   ├── _sqlx_migrations             # migration đã chạy (của framework và mọi module)
     │   ├── roles, permissions, role_permissions, user_roles
-    │   └── jobs, cron_state
+    │   ├── jobs, cron_state
+    │   └── push_devices                 # thiết bị nhận push
     └── schema "public"                  ← module
         └── notes
 ```
@@ -251,6 +265,7 @@ Postgres
 | App | `APP_ENV`, `HOST`, `PORT` | `development`, `127.0.0.1`, `3000` |
 | Kết nối | `DATABASE_URL`, `REDIS_URL`, `GOTRUE_URL`, `CENTRIFUGO_API_URL` | Địa chỉ `127.0.0.1` vì app chạy trên máy |
 | HTTP | `CORS_ALLOWED_ORIGINS` | Centrifugo dùng cùng giá trị |
+| Push | `PUSH_FCM_CREDENTIALS_FILE` (tắt mặc định) | [push.md](push.md) |
 | Xác thực (chỉ compose đọc) | `AUTH_EMAIL_AUTOCONFIRM`, `AUTH_PASSWORD_MIN_LENGTH`, `AUTH_EXTERNAL_URL`, `AUTH_SITE_URL`, `AUTH_URI_ALLOW_LIST`, `SMTP_*`, `AUTH_GOOGLE_*`, `AUTH_APPLE_*`, `AUTH_IOS_BUNDLE_ID` | [auth.md](auth.md) |
 
 Mọi biến khác có giá trị mặc định (bảng đầy đủ trong `docs/design.md` của framework); thêm vào `.env` khi cần đổi.
@@ -264,6 +279,8 @@ Frontend nói chuyện với 3 dịch vụ (mục 1), và mỗi dịch vụ tự
 | App :3000 | Mọi `/v1/...` | `{"error": {"code", "message", "details", "request_id"}}` | `error.code` |
 | GoTrue :9999 | Đăng ký, đăng nhập, refresh | `{"code": 400, "error_code": "...", "msg": "..."}` | `error_code` |
 | Centrifugo :8000 | WebSocket | Mã đóng kết nối (close code) và `reason` | số mã |
+
+Push notification không có lỗi phía app mobile: server gửi, Firebase SDK nhận. Lỗi gửi nằm trong log của server ([push.md](push.md), mục 7).
 
 ### App (framework)
 
@@ -337,6 +354,7 @@ Log lúc `cargo run` khởi động cho biết những gì đang bật:
 starting app="shop-api" mode="api+jobs" modules=["notes"]
 database migrations up to date known=3
 realtime enabled api_url=http://127.0.0.1:8000
+push notifications disabled (PUSH_FCM_CREDENTIALS_FILE not set)
 permissions synchronized declared=6 new=["fw.users:ban", "fw.roles:manage", "notes:create", ...]
 http settings cors="http://localhost:5173" rate_limit_per_minute=0 ... body_limit_bytes=2097152
 job worker started concurrency=4 jobs=["fw.jobs.cleanup", "fw.realtime.disconnect", "fw.realtime.publish", "notes.count_words"]

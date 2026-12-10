@@ -123,6 +123,7 @@ docker compose down -v    # dừng và xóa dữ liệu (DB làm lại từ đ�
 |---|---|
 | `docs/built-in.md` của dự án (bản gốc: [template/docs/built-in.md](../template/docs/built-in.md)) | Dự án có sẵn những gì: port, URL, phân quyền, middleware, job, realtime, database, CLI |
 | `docs/auth.md` của dự án (bản gốc: [template/docs/auth.md](../template/docs/auth.md)) | Đăng ký có xác nhận email, quên mật khẩu, Google, Apple, xóa tài khoản |
+| `docs/push.md` của dự án (bản gốc: [template/docs/push.md](../template/docs/push.md)) | Push notification: tạo project Firebase, đặt file service account, app mobile |
 | [module.md](module.md) | Cấu trúc một module, luồng request và job, sửa và thêm module |
 | [fw.md](fw.md) | Framework khởi động thế nào, gọi module lúc nào |
 | [template.md](template.md) | cargo-generate, tag phiên bản, nâng cấp framework |
