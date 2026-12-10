@@ -1,0 +1,37 @@
+[package]
+name = "fw-push"
+description = "Push notifications through Firebase Cloud Messaging: devices, outbox, FCM errors, cleanup"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+# OpenAPI description of the push routes.
+openapi = ["fw-kernel/openapi", "fw-auth/openapi", "fw-http/openapi", "dep:utoipa"]
+
+[dependencies]
+fw-auth.workspace = true
+fw-http.workspace = true
+fw-jobs.workspace = true
+fw-kernel.workspace = true
+
+async-trait.workspace = true
+axum.workspace = true
+chrono.workspace = true
+jsonwebtoken.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sqlx.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+utoipa = { workspace = true, optional = true }
+uuid.workspace = true
+
+[dev-dependencies]
+base64.workspace = true
+wiremock.workspace = true

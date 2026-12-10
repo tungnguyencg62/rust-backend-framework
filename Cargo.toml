@@ -22,6 +22,7 @@ fw-rbac = { path = "crates/rbac", version = "0.1.0" }
 fw-http = { path = "crates/http", version = "0.1.0" }
 fw-jobs = { path = "crates/jobs", version = "0.1.0" }
 fw-realtime = { path = "crates/realtime", version = "0.1.0" }
+fw-push = { path = "crates/push", version = "0.1.0" }
 fw-storage = { path = "crates/storage", version = "0.1.0" }
 fw-testing = { path = "crates/testing", version = "0.1.0" }
 
