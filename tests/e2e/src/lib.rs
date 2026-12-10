@@ -28,6 +28,8 @@ pub struct Env {
     pub ws: String,
     /// Mailpit, the SMTP server of the dev stack that keeps every email.
     pub mailpit: String,
+    /// The fake FCM server (`src/bin/fake-fcm.rs`).
+    pub fake_fcm: String,
     pub admin_email: String,
     pub admin_password: String,
     http: reqwest::Client,
@@ -53,6 +55,7 @@ pub fn env() -> Option<Env> {
         gotrue: var("E2E_GOTRUE_URL", "http://127.0.0.1:9999"),
         ws: var("E2E_WS_URL", "ws://127.0.0.1:8000/connection/websocket"),
         mailpit: var("E2E_MAILPIT_URL", "http://127.0.0.1:8025"),
+        fake_fcm: var("E2E_FAKE_FCM_URL", "http://127.0.0.1:9988"),
         admin_email: var("E2E_ADMIN_EMAIL", "admin@example.com"),
         admin_password: var("E2E_ADMIN_PASSWORD", ""),
         http: reqwest::Client::builder()
@@ -194,6 +197,46 @@ impl Env {
             .as_str()
             .unwrap_or_default()
             .to_string()
+    }
+
+    /// Every message the fake FCM accepted for `token`, oldest first.
+    pub async fn pushes_to(&self, token: &str) -> Vec<Value> {
+        let res = send(self.http.get(format!("{}/received", self.fake_fcm))).await;
+        res.body
+            .as_array()
+            .map(|all| {
+                all.iter()
+                    .filter(|r| r["token"] == token)
+                    .map(|r| r["message"].clone())
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Registers a push device for the user's session.
+    pub async fn register_device(&self, user: &User, token: &str) {
+        self.call(
+            Method::PUT,
+            &format!("/v1/push/devices/{token}"),
+            Some(&user.token),
+            Some(json!({ "platform": "android", "locale": "vi-VN", "app_version": "1.0.0" })),
+        )
+        .await
+        .expect(204);
+    }
+
+    /// Tokens of the user's registered devices.
+    pub async fn device_tokens(&self, user: &User) -> Vec<String> {
+        let res = self.get("/v1/push/devices", user).await.expect(200);
+        res.body["items"]
+            .as_array()
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(|d| d["token"].as_str().map(String::from))
+                    .collect()
+            })
+            .unwrap_or_default()
     }
 
     /// The 6-digit code of the newest email to `to` with this subject.
@@ -427,12 +470,21 @@ impl Realtime {
 }
 
 /// Polls `check` every 200 ms until it returns `Some`, at most [`WAIT`].
-pub async fn eventually<T, F, Fut>(what: &str, mut check: F) -> T
+pub async fn eventually<T, F, Fut>(what: &str, check: F) -> T
 where
     F: FnMut() -> Fut,
     Fut: Future<Output = Option<T>>,
 {
-    let deadline = tokio::time::Instant::now() + WAIT;
+    eventually_within(WAIT, what, check).await
+}
+
+/// [`eventually`] with another limit, for retries with backoff.
+pub async fn eventually_within<T, F, Fut>(limit: Duration, what: &str, mut check: F) -> T
+where
+    F: FnMut() -> Fut,
+    Fut: Future<Output = Option<T>>,
+{
+    let deadline = tokio::time::Instant::now() + limit;
     loop {
         if let Some(value) = check().await {
             return value;
