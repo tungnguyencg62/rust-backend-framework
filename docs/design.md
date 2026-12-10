@@ -956,6 +956,80 @@ ctx.realtime.publish_now(&channel, event).await?;                 // trả Resul
 | `REALTIME_SUBSCRIPTION_TTL_SECS` | `300` |
 | `REALTIME_EVENT_TTL_SECS` | `60` |
 
+## 9b. Push notification (Phase 9)
+
+Crate `fw-push`. Chi tiết FCM đã đối chiếu tài liệu chính thức (HTTP v1 API, mã lỗi, giới hạn kích thước).
+
+### Bật hoặc tắt
+
+Tùy chọn như realtime: không đặt `PUSH_FCM_CREDENTIALS_FILE` thì tắt. Khi tắt: không có route `/v1/push/*` (404, không có trong OpenAPI), `ctx.push.send(...)` không làm gì, job push còn sót chạy xong mà không gửi. Có đặt thì file phải đọc được và hợp lệ, không thì app dừng lúc khởi động.
+
+### Nhà cung cấp
+
+- **Chỉ FCM** (HTTP v1: `POST https://fcm.googleapis.com/v1/projects/{project_id}/messages:send`). iOS cũng đi qua FCM: khóa APNs `.p8` được tải lên Firebase, Firebase chuyển tiếp tới Apple.
+- Xác thực bằng **service account** (file JSON tải từ Firebase): app ký một JWT RS256 bằng khóa trong file, đổi lấy access token OAuth2 (sống 1 giờ) ở `token_uri` của file. Access token được cache và làm mới trước khi hết hạn 5 phút. `project_id` đọc từ file. `jsonwebtoken` (đã có, backend `rust_crypto`) ký RS256, không thêm thư viện.
+- Trait `PushProvider` (`send(token, message)`), để sau này thêm APNs trực tiếp hoặc nhà cung cấp khác mà không đổi API của module.
+- Client có timeout và circuit breaker riêng (dùng lại `Breaker` của kernel), như client Centrifugo.
+- Bị loại: APNs trực tiếp (thêm loại bí mật thứ hai), push của Centrifugo PRO (trả phí), dịch vụ ngoài (OneSignal...).
+
+### Thiết bị
+
+Bảng `fw.push_devices`: `token` (khóa chính), `user_id`, `session_id`, `platform` (`android`, `ios`), `locale`, `app_version`, `created_at`, `last_seen_at`. Không có foreign key tới GoTrue (khác database).
+
+- `PUT /v1/push/devices/{token}` `{platform, locale?, app_version?}`: tạo hoặc cập nhật (idempotent), cập nhật `last_seen_at` và `session_id`. App gọi mỗi lần mở và khi SDK đổi token. Token đã thuộc user khác (máy dùng chung): chuyển sang user hiện tại.
+- `DELETE /v1/push/devices/{token}`: chỉ xóa được token của mình (token của người khác hoặc không có: vẫn 204, không lộ thông tin).
+- `GET /v1/push/devices`: thiết bị của mình.
+- Tối đa `PUSH_MAX_DEVICES_PER_USER` (20) thiết bị mỗi user; đăng ký thêm thì xóa thiết bị có `last_seen_at` cũ nhất.
+- Thiết bị gắn với **phiên đăng nhập**: logout xóa thiết bị của phiên đó (`AuthHooks::on_logout`), ban xóa mọi thiết bị của user (`on_ban`), xóa tài khoản xóa qua `UserDataEraser`. Điện thoại đã logout không nhận thông báo của user cũ, kể cả khi app quên gọi `DELETE`.
+- Cron `fw.push.cleanup` mỗi ngày xóa thiết bị không đăng ký lại sau `PUSH_DEVICE_STALE_DAYS` (60).
+
+### Gửi
+
+```rust
+let msg = PushMessage::new("notes.edited", "Ghi chú đã được sửa", "Quản trị viên vừa sửa ghi chú của bạn")?
+    .data("note_id", note.id.to_string());
+ctx.push.send(&mut tx, owner_id, msg).await?;          // outbox: gửi sau khi commit
+ctx.push.send_many(&mut tx, &user_ids, msg).await?;    // một job mỗi user
+ctx.push.send_now(user_id, msg).await?;                // gửi ngay, không qua outbox
+```
+
+- **Luôn gửi**, không xét user có đang online qua realtime hay không: khi app đang mở, Android không tự hiện thông báo mà đưa vào code của app, iOS cũng để app quyết định. Hỏi presence của Centrifugo dễ sai (iOS giữ WebSocket vài giây sau khi vào nền) và tốn một lần gọi mỗi lần gửi.
+- Message gồm `notification` (tiêu đề, nội dung do hệ điều hành hiển thị) và `data`: `id` (UUID v7), `event` (= category), `ts`, cộng các cặp của module. FCM chỉ nhận chuỗi trong `data`; framework kiểm tra lúc tạo message: tên khóa không trống, không bắt đầu bằng `google` hay `gcm`, không là `from`, `message_type`, `collapse_key`, và toàn bộ message không quá 4096 byte.
+- `category` bắt buộc (`<module>.<việc>`): chưa dùng ở Phase 9, để sau này user tắt từng loại thông báo mà không đổi API gửi.
+- Job `fw.push.send` (ưu tiên −5): một job cho mỗi (message, user). Job lưu danh sách token còn phải gửi; khi thử lại, chỉ gửi tới những thiết bị chưa gửi được. `collapse_key` (Android) và `apns-collapse-id` (iOS) bằng id của message, nên nếu có bản trùng thì máy chỉ giữ một thông báo.
+- Hạn sống: `ttl` của FCM là `PUSH_TTL_SECS` (mặc định 86400, tối đa 2419200 = 4 tuần). Job chưa gửi xong sau thời gian đó thì bỏ, log `warn`.
+
+| Lỗi của FCM | Xử lý |
+|---|---|
+| `UNREGISTERED` (404), `INVALID_ARGUMENT` do token | Xóa token, không gửi lại tới token đó |
+| `INVALID_ARGUMENT` do message | Job `dead` (lỗi của code) |
+| `UNAVAILABLE` (503), `INTERNAL` (500), lỗi mạng | Thử lại theo backoff; có `Retry-After` thì theo nó |
+| `QUOTA_EXCEEDED` (429) | Thử lại sau ít nhất 60 giây |
+| `SENDER_ID_MISMATCH`, `THIRD_PARTY_AUTH_ERROR` (khóa APNs trên Firebase sai), `PERMISSION_DENIED` | Log `error`, bỏ thiết bị đó trong lần gửi này, không xóa token |
+| Không lấy được access token (401 từ FCM, file sai) | Thử lại; lỗi cấu hình thì log `error` |
+
+### Chưa làm ở Phase 9
+
+Đa ngôn ngữ (cột `locale` có sẵn), user tắt từng loại thông báo (đã có `category`), gửi theo topic hay cho mọi người (topic của FCM không kiểm tra quyền), web push, badge iOS, hẹn giờ theo múi giờ.
+
+### Kiểm tra
+
+`PUSH_FCM_ENDPOINT` và `PUSH_FCM_TOKEN_URL` đổi được, để test dùng FCM giả: unit test dùng `wiremock`, test e2e dùng một server FCM giả trong crate test (ghi lại push nhận được, trả `UNREGISTERED` cho token có tiền tố `unregistered-`). Gửi thật tới máy thật cần project Firebase (hướng dẫn: `template/docs/push.md`).
+
+### Biến môi trường
+
+| Biến | Mặc định |
+|---|---|
+| `PUSH_FCM_CREDENTIALS_FILE` | không đặt = push tắt; đường dẫn file service account JSON |
+| `PUSH_FCM_ENDPOINT` | `https://fcm.googleapis.com` |
+| `PUSH_FCM_TOKEN_URL` | `token_uri` trong file (thường `https://oauth2.googleapis.com/token`) |
+| `PUSH_TIMEOUT_SECS` | `10` |
+| `PUSH_BREAKER_FAILURES` | `5` |
+| `PUSH_BREAKER_COOLDOWN_SECS` | `10` |
+| `PUSH_TTL_SECS` | `86400` |
+| `PUSH_MAX_DEVICES_PER_USER` | `20` |
+| `PUSH_DEVICE_STALE_DAYS` | `60` |
+
 ## 10. File Storage (giữ chỗ)
 
 Crate `fw-storage` chỉ có phần khung, chưa có implementation thật, biến môi trường, route hay bảng nào.
@@ -1162,7 +1236,7 @@ File `docker-compose.yml` nằm trong template (dự án sinh ra có sẵn). Cá
 | 6 | Realtime: outbox, subscription token, channel policy, config Centrifugo |
 | 7 | Storage giữ chỗ, số lượt publish theo TTL, template app + module mẫu `notes`, docker-compose + một `.env`, test end-to-end, tài liệu. Phát hành `v0.1.0` |
 | 8 | Xác thực cho production: xác nhận email (mã OTP và link, mẫu tiếng Việt, Mailpit khi dev), quên mật khẩu, Google và Apple (native và chuyển hướng), mật khẩu tối thiểu 8 ký tự, xóa tài khoản `DELETE /v1/auth/me` + `UserDataEraser` cho module |
-| 9 | Push notification (FCM, APNs): bàn chi tiết trước khi làm |
+| 9 | Push notification qua FCM (Android và iOS): thiết bị gắn với phiên đăng nhập, gửi qua outbox, xử lý lỗi của FCM, dọn token cũ, FCM giả cho test |
 | 10 | Deploy: Dockerfile, compose production với Caddy, Cloudflare Tunnel, rate limit theo user, tài liệu deploy (kế hoạch đã duyệt: `docs/Phase_10_plan.md`). Phát hành `v0.2.0` |
 
-Phase 0–7 đã xong; nhật ký từng phase nằm trong `docs/Phase_N.md`.
+Phase 0–8 đã xong; nhật ký từng phase nằm trong `docs/Phase_N.md`.
