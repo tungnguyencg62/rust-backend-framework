@@ -3,8 +3,8 @@
 //! Sample module of the template. It shows every framework feature in a small
 //! space: migrations, permissions with ownership checks, validation, both
 //! kinds of pagination, rate limiting, a background job, realtime events with
-//! a channel policy, deletion of a user's data with their account, and
-//! OpenAPI. Use it as a starting point, or delete the
+//! a channel policy, a push notification, deletion of a user's data with
+//! their account, and OpenAPI. Use it as a starting point, or delete the
 //! folder and its line in the workspace `Cargo.toml`.
 //!
 //! Layers (dependencies point one way: http → application → domain,
@@ -89,5 +89,5 @@ impl Module for NotesModule {
 }
 
 fn service(ctx: &Ctx) -> NoteService {
-    NoteService::new(ctx.db.clone(), ctx.realtime.clone())
+    NoteService::new(ctx.db.clone(), ctx.realtime.clone(), ctx.push.clone())
 }

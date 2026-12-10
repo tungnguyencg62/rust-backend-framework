@@ -5,6 +5,11 @@ target/
 .env
 .env.*
 !.env.example
+secrets/*
+!secrets/README.md
+# Firebase service account files downloaded anywhere in the project
+*firebase-adminsdk*.json
+firebase-service-account*.json
 
 # Editors and OS
 .idea/

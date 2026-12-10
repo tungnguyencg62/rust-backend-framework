@@ -5,6 +5,7 @@
 //! events: they exist only if the change is committed.
 
 use fw::prelude::*;
+use fw::push::Push;
 use fw::realtime::Realtime;
 use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
@@ -18,11 +19,12 @@ use crate::{NAMESPACE, infrastructure as repo, perms};
 pub struct NoteService {
     db: PgPool,
     realtime: Realtime,
+    push: Push,
 }
 
 impl NoteService {
-    pub fn new(db: PgPool, realtime: Realtime) -> Self {
-        Self { db, realtime }
+    pub fn new(db: PgPool, realtime: Realtime, push: Push) -> Self {
+        Self { db, realtime, push }
     }
 
     pub async fn create(&self, p: &Principal, title: &str, body: String) -> AppResult<Note> {
@@ -88,6 +90,8 @@ impl NoteService {
         let note = repo::update(&mut tx, &note).await?;
         fw::jobs::enqueue(&mut tx, &CountWords { note_id: note.id }).await?;
         self.notify_owner(&mut tx, &note, "updated").await?;
+        self.push_if_moderated(&mut tx, p, &note, "notes.moderated", "đã được quản trị viên sửa")
+            .await?;
         tx.commit().await?;
         Ok(note)
     }
@@ -101,6 +105,8 @@ impl NoteService {
         }
         repo::delete(&mut tx, id).await?;
         self.notify_owner(&mut tx, &note, "deleted").await?;
+        self.push_if_moderated(&mut tx, p, &note, "notes.moderated", "đã bị quản trị viên xóa")
+            .await?;
         tx.commit().await?;
         Ok(())
     }
@@ -142,6 +148,29 @@ impl NoteService {
         self.realtime
             .notify_user(conn, note.owner_id, event)
             .await?;
+        Ok(())
+    }
+}
+
+impl NoteService {
+    /// Someone else (with `notes:manage`) changed the note: its owner gets a
+    /// push notification on their phones, sent after commit. Owners changing
+    /// their own notes get none.
+    async fn push_if_moderated(
+        &self,
+        conn: &mut PgConnection,
+        p: &Principal,
+        note: &Note,
+        category: &str,
+        what: &str,
+    ) -> AppResult<()> {
+        if note.is_owned_by(p.user_id()) {
+            return Ok(());
+        }
+        let message = PushMessage::new(category, "Ghi chú của bạn", format!("\"{}\" {what}", note.title))
+            .and_then(|m| m.data("note_id", note.id.to_string()))
+            .map_err(AppError::internal)?;
+        self.push.send(conn, note.owner_id, message).await?;
         Ok(())
     }
 }
