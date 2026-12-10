@@ -1,7 +1,7 @@
 //! Smallest application using the framework: one module with migrations,
 //! permissions, validation, both kinds of pagination, rate limits, background
-//! jobs, a cron schedule, realtime events, public and authenticated routes,
-//! and an OpenAPI description.
+//! jobs, a cron schedule, realtime events, push notifications, public and
+//! authenticated routes, and an OpenAPI description.
 //!
 //! ```sh
 //! DATABASE_URL=postgres://... REDIS_URL=redis://... JWT_SECRET=... GOTRUE_URL=http://127.0.0.1:9999 \
@@ -17,6 +17,7 @@ use fw::axum::routing::get;
 use fw::http::RateLimiter;
 use fw::kernel::error::ErrorBody;
 use fw::prelude::*;
+use fw::push::Push;
 use fw::realtime::Realtime;
 use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
@@ -82,6 +83,7 @@ impl Module for GreetingsModule {
         let state = JobState {
             db: ctx.db.clone(),
             realtime: ctx.realtime.clone(),
+            push: ctx.push.clone(),
         };
         vec![
             JobHandler::new::<AnnounceGreeting>(state.clone()),
@@ -146,6 +148,7 @@ const FEED: &str = "feed";
 struct JobState {
     db: PgPool,
     realtime: Realtime,
+    push: Push,
 }
 
 /// Marks a new greeting as announced. Enqueued in the same transaction as the
@@ -180,6 +183,19 @@ impl Job for AnnounceGreeting {
             state
                 .realtime
                 .notify_user(&mut tx, author_id, event)
+                .await
+                .map_err(JobError::retry)?;
+            // And a push notification to the author's phones, sent after commit.
+            let push = PushMessage::new(
+                "greetings.announced",
+                "Lời chào đã được đăng",
+                "Mọi người đã thấy lời chào của bạn",
+            )
+            .and_then(|m| m.data("greeting_id", self.greeting_id.to_string()))
+            .map_err(JobError::permanent)?;
+            state
+                .push
+                .send(&mut tx, author_id, push)
                 .await
                 .map_err(JobError::retry)?;
             tracing::info!(greeting_id = %self.greeting_id, "greeting announced");
