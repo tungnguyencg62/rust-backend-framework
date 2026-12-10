@@ -7,7 +7,7 @@
 **Cập nhật sau Phase 8 và 9:**
 - D7 đổi: production **bắt buộc** SMTP thật và xác nhận email (`AUTH_EMAIL_AUTOCONFIRM=false`), vì đăng nhập Google chỉ an toàn khi email được xác minh (`design.md` mục 5). Thêm vào `deploy/.env.example`: SMTP, Google, Apple, `SITE_URL`, `URI_ALLOW_LIST`.
 - Service `mail-templates` (Phase 8) có mặt ở compose production; Caddy có thể phục vụ mẫu email thay cho service riêng.
-- Bí mật của push notification (Phase 9) được thêm vào `deploy/.env.example` và tài liệu deploy.
+- Push notification (Phase 9): file service account của Firebase được mount vào container app bằng secret của Docker (không nằm trong image, không qua git); `deploy/.env.example` có `PUSH_FCM_CREDENTIALS_FILE` trỏ tới file đó. `check-deploy.sh` kiểm tra push với FCM giả.
 
 ## 1. Mục tiêu
 
