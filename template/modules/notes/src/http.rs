@@ -24,8 +24,11 @@ pub fn router(service: NoteService) -> Router {
             "/v1/notes/{id}",
             get(get_one).patch(update).delete(delete_one),
         );
-    // Per client IP, every route of the module: at most 120 requests a minute.
+    // Every route of the module: at most 120 requests a minute per user (per
+    // IP for requests without a valid token). Per user, so mobile users
+    // sharing a carrier IP do not limit each other.
     RateLimit::per_minute("notes.api", 120)
+        .per_user()
         .apply(routes)
         .with_state(service)
 }
