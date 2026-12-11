@@ -1,0 +1,9 @@
+# Only what the build needs goes into the image build context.
+target/
+.git/
+# Secrets never enter the image: files are mounted at run time.
+.env
+.env.*
+deploy/.env
+secrets/
+backups/
