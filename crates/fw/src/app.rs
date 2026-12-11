@@ -2,6 +2,7 @@ use std::collections::HashSet;
 use std::net::SocketAddr;
 use std::process::ExitCode;
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::Extension;
 use fw_auth::{Auth, AuthConfig, GoTrueClient, GoTrueError, RedisRevocationStore};
@@ -123,6 +124,15 @@ impl AppBuilder {
         }
 
         // Offline commands: no database, Redis or logging needed.
+        if let Some(Command::Healthcheck { path, timeout }) = &cli.command {
+            return match healthcheck(path, Duration::from_secs(*timeout)).await {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(e) => {
+                    eprintln!("unhealthy: {e}");
+                    ExitCode::FAILURE
+                }
+            };
+        }
         if let Some(Command::Realtime { command }) = &cli.command {
             return match self.realtime_command(command) {
                 Ok(()) => ExitCode::SUCCESS,
@@ -161,7 +171,9 @@ impl AppBuilder {
                 self.change_role(config, user_id, &role, false).await
             }
             Command::Jobs { command } => self.jobs_command(config, command).await,
-            Command::Realtime { .. } => unreachable!("handled before loading the configuration"),
+            Command::Realtime { .. } | Command::Healthcheck { .. } => {
+                unreachable!("handled before loading the configuration")
+            }
         };
 
         match result {
@@ -709,6 +721,42 @@ fn log_realtime(realtime: &Realtime) {
             tracing::warn!(error = %e, "Centrifugo is not reachable; realtime events will be retried");
         }
     });
+}
+
+/// GET `path` on this app (127.0.0.1, `PORT`), expecting 200. Plain
+/// HTTP/1.1 over TCP: no HTTP client needed for one request.
+async fn healthcheck(path: &str, timeout: Duration) -> Result<(), String> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let port: u16 = match std::env::var("PORT") {
+        Ok(p) if !p.is_empty() => p.parse().map_err(|_| format!("invalid PORT {p:?}"))?,
+        _ => 3000,
+    };
+    let request = format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n");
+    let exchange = async {
+        let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port)).await?;
+        stream.write_all(request.as_bytes()).await?;
+        let mut head = vec![0u8; 64];
+        let n = stream.read(&mut head).await?;
+        head.truncate(n);
+        Ok::<_, std::io::Error>(head)
+    };
+    let head = tokio::time::timeout(timeout, exchange)
+        .await
+        .map_err(|_| {
+            format!(
+                "no answer from 127.0.0.1:{port} within {}s",
+                timeout.as_secs()
+            )
+        })?
+        .map_err(|e| format!("127.0.0.1:{port}: {e}"))?;
+    let status_line = String::from_utf8_lossy(&head);
+    let status = status_line.split_whitespace().nth(1).unwrap_or("?");
+    if status == "200" {
+        Ok(())
+    } else {
+        Err(format!("{path} answered {status}"))
+    }
 }
 
 fn log_push(push: &fw_push::Push) {

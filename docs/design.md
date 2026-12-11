@@ -188,6 +188,7 @@ app grant-role --user-id <uuid> --role <role>
 app revoke-role --user-id <uuid> --role <role>
 app jobs list|show|retry|cancel|purge-dead   # mục 8
 app realtime config [--format env|json] [--include-secrets]   # mục 9
+app healthcheck [--path /ready]   # exit 0 nếu /ready của app trên 127.0.0.1:$PORT trả 200 (healthcheck của container)
 ```
 
 `app realtime config` không cần DB, Redis hay GoTrue, nên chạy được trước khi dựng hạ tầng.

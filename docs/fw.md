@@ -117,6 +117,7 @@ Mọi lệnh đều bắt đầu bằng `check_modules()`: tên module không tr
 | `create-admin`, `grant-role`, `revoke-role` | `create_admin()`, `change_role()` qua `admin_services()` | DB, Redis, GoTrue |
 | `jobs list/show/retry/cancel/purge-dead` | `jobs_command()` → `jobs_cli::run` | DB |
 | `realtime config` | `realtime_command()` | không cần gì |
+| `healthcheck` | `healthcheck()` | không cần gì (gọi `/ready` của app đang chạy) |
 
 ## 4. Luồng của `serve`
 

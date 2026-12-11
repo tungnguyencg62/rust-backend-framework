@@ -49,6 +49,16 @@ pub enum Command {
         #[command(subcommand)]
         command: JobsCommand,
     },
+    /// Exit 0 if this app's `/ready` answers 200 on 127.0.0.1:$PORT, 1 otherwise.
+    /// For container healthchecks (the image has no curl). Needs no database.
+    Healthcheck {
+        /// Path to request.
+        #[arg(long, default_value = "/ready")]
+        path: String,
+        /// Seconds to wait for the answer.
+        #[arg(long, default_value_t = 3)]
+        timeout: u64,
+    },
     /// Realtime (Centrifugo) helpers
     Realtime {
         #[command(subcommand)]
