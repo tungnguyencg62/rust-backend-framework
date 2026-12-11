@@ -14,11 +14,11 @@ Từ máy chưa có gì tới một API chạy được, có đăng nhập, phâ
 ## 2. Tạo dự án
 
 ```sh
-cargo generate --git https://github.com/tungnguyencg62/rust-backend-framework --tag v0.1.0 template --name shop-api
+cargo generate --git https://github.com/tungnguyencg62/rust-backend-framework --tag v0.2.0 template --name shop-api
 cd shop-api
 ```
 
-cargo-generate chép thư mục `template/` của framework ở phiên bản `v0.1.0` thành `shop-api/` và đặt tên dự án vào những chỗ cần (`docs/template.md` giải thích chi tiết). Dự án có sẵn module mẫu `notes`.
+cargo-generate chép thư mục `template/` của framework ở phiên bản `v0.2.0` thành `shop-api/` và đặt tên dự án vào những chỗ cần (`docs/template.md` giải thích chi tiết). Dự án có sẵn module mẫu `notes`.
 
 ## 3. Chạy
 

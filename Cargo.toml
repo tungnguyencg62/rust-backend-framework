@@ -5,7 +5,7 @@ members = ["crates/*", "tests/e2e"]
 exclude = ["examples", "template"]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 # sqlx 0.9.1 yêu cầu Rust 1.94
 rust-version = "1.94"
@@ -15,16 +15,16 @@ unsafe_code = "forbid"
 
 [workspace.dependencies]
 # Crate nội bộ của framework
-fw = { path = "crates/fw", version = "0.1.0" }
-fw-kernel = { path = "crates/kernel", version = "0.1.0" }
-fw-auth = { path = "crates/auth", version = "0.1.0" }
-fw-rbac = { path = "crates/rbac", version = "0.1.0" }
-fw-http = { path = "crates/http", version = "0.1.0" }
-fw-jobs = { path = "crates/jobs", version = "0.1.0" }
-fw-realtime = { path = "crates/realtime", version = "0.1.0" }
-fw-push = { path = "crates/push", version = "0.1.0" }
-fw-storage = { path = "crates/storage", version = "0.1.0" }
-fw-testing = { path = "crates/testing", version = "0.1.0" }
+fw = { path = "crates/fw", version = "0.2.0" }
+fw-kernel = { path = "crates/kernel", version = "0.2.0" }
+fw-auth = { path = "crates/auth", version = "0.2.0" }
+fw-rbac = { path = "crates/rbac", version = "0.2.0" }
+fw-http = { path = "crates/http", version = "0.2.0" }
+fw-jobs = { path = "crates/jobs", version = "0.2.0" }
+fw-realtime = { path = "crates/realtime", version = "0.2.0" }
+fw-push = { path = "crates/push", version = "0.2.0" }
+fw-storage = { path = "crates/storage", version = "0.2.0" }
+fw-testing = { path = "crates/testing", version = "0.2.0" }
 
 # Thư viện bên ngoài (phiên bản lấy từ examples/order-api)
 async-trait = "0.1.92"

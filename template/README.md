@@ -204,7 +204,7 @@ File này không chứa secret nên được commit.
 
 ## Nâng cấp framework
 
-Đổi `tag` của dòng `fw = { git = ..., tag = "v0.1.0", ... }` trong `Cargo.toml` gốc sang phiên bản mới, rồi `cargo build` và sửa theo ghi chú của phiên bản đó.
+Đổi `tag` của dòng `fw = { git = ..., tag = "v0.2.0", ... }` trong `Cargo.toml` gốc sang phiên bản mới, rồi `cargo build` và sửa theo ghi chú của phiên bản đó.
 
 ## Sự cố thường gặp
 

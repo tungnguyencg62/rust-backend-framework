@@ -35,7 +35,7 @@ async fn main() -> std::process::ExitCode {
 
 ```sh
 cargo install cargo-generate
-cargo generate --git https://github.com/tungnguyencg62/rust-backend-framework --tag v0.1.0 template --name shop-api
+cargo generate --git https://github.com/tungnguyencg62/rust-backend-framework --tag v0.2.0 template --name shop-api
 cd shop-api
 bash scripts/init-env.sh && docker compose up -d && cargo run
 ```
@@ -104,4 +104,4 @@ bash scripts/dev-stack.sh up              # hạ tầng để chạy example b�
 
 ## Phiên bản
 
-Phiên bản hiện tại: `v0.1.0`. Framework còn ở `0.x`: bản tăng số giữa (`0.2.0`) có thể đổi API. Cách phát hành và nâng cấp: [docs/template.md](docs/template.md), mục 4 và 6.
+Phiên bản hiện tại: `v0.2.0` (Phase 8–10: xác thực cho production, push notification, deploy; ghi chú trong `docs/Phase_8.md` đến `Phase_10.md`). Framework còn ở `0.x`: bản tăng số giữa (`0.3.0`) có thể đổi API. Cách phát hành và nâng cấp: [docs/template.md](docs/template.md), mục 4 và 6.

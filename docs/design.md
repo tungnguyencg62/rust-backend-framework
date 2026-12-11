@@ -1173,7 +1173,7 @@ my-app/
   cargo generate --git https://github.com/tungnguyencg62/rust-backend-framework template --name shop-api
   ```
 - cargo-generate chỉ thay placeholder (`{{project-name}}`, `{{crate_name}}`) trong các file liệt kê ở `include` của `template/cargo-generate.toml`. Các file khác được chép nguyên, nên code Rust có `{{` trong `format!` không bị hỏng.
-- Template trỏ tới framework qua git kèm tag phiên bản (`tag = "v0.1.0"`). Nâng cấp framework thì đổi tag.
+- Template trỏ tới framework qua git kèm tag phiên bản (`tag = "v0.2.0"`). Nâng cấp framework thì đổi tag.
 - `scripts/check-template.sh` (ở repo framework) sinh dự án ra thư mục tạm, đổi dependency `fw` sang đường dẫn local, rồi chạy `cargo clippy` và `cargo test`. Template vì vậy luôn biên dịch được với framework hiện tại, kể cả trước khi có tag.
 - **Module mẫu `notes`**: CRUD, kiểm tra quyền sở hữu, validation, cả hai kiểu pagination, một job và một lần publish realtime. Mục đích là minh họa cách dùng mọi tính năng, không phải module nghiệp vụ trọng tâm.
 

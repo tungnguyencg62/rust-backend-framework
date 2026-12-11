@@ -15,7 +15,7 @@ unsafe_code = "forbid"
 
 [workspace.dependencies]
 # The framework. Upgrade by changing the tag (see README.md).
-fw = { git = "https://github.com/tungnguyencg62/rust-backend-framework", tag = "v0.1.0", features = ["openapi"] }
+fw = { git = "https://github.com/tungnguyencg62/rust-backend-framework", tag = "v0.2.0", features = ["openapi"] }
 
 # Modules of this application. Add one line per new module.
 notes = { path = "modules/notes" }

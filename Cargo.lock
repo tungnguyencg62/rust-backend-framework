@@ -985,7 +985,7 @@ dependencies = [
 
 [[package]]
 name = "fw"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "axum",
  "chrono",
@@ -1015,7 +1015,7 @@ dependencies = [
 
 [[package]]
 name = "fw-auth"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "async-trait",
  "axum",
@@ -1035,7 +1035,7 @@ dependencies = [
 
 [[package]]
 name = "fw-e2e"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "axum",
  "base64 0.23.1",
@@ -1049,7 +1049,7 @@ dependencies = [
 
 [[package]]
 name = "fw-http"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "async-trait",
  "axum",
@@ -1071,7 +1071,7 @@ dependencies = [
 
 [[package]]
 name = "fw-jobs"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "chrono",
  "croner",
@@ -1088,7 +1088,7 @@ dependencies = [
 
 [[package]]
 name = "fw-kernel"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "async-trait",
  "axum",
@@ -1108,7 +1108,7 @@ dependencies = [
 
 [[package]]
 name = "fw-push"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "async-trait",
  "axum",
@@ -1133,7 +1133,7 @@ dependencies = [
 
 [[package]]
 name = "fw-rbac"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "axum",
  "fw-auth",
@@ -1152,7 +1152,7 @@ dependencies = [
 
 [[package]]
 name = "fw-realtime"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "async-trait",
  "axum",
@@ -1175,7 +1175,7 @@ dependencies = [
 
 [[package]]
 name = "fw-storage"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "async-trait",
  "bytes",
@@ -1185,7 +1185,7 @@ dependencies = [
 
 [[package]]
 name = "fw-testing"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "async-trait",
  "fw-storage",
