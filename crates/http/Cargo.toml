@@ -13,6 +13,7 @@ workspace = true
 openapi = ["fw-kernel/openapi", "dep:utoipa"]
 
 [dependencies]
+fw-auth.workspace = true
 fw-kernel.workspace = true
 
 axum.workspace = true
@@ -27,4 +28,7 @@ utoipa = { workspace = true, optional = true }
 validator.workspace = true
 
 [dev-dependencies]
+async-trait.workspace = true
+jsonwebtoken.workspace = true
 tower.workspace = true
+uuid.workspace = true

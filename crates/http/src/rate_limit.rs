@@ -4,10 +4,13 @@
 //!
 //! 1. **Global, per client IP**: `RATE_LIMIT_PER_MINUTE` (0 = off). Applies to
 //!    every route except `/health` and `/ready`.
-//! 2. **Per route, per client IP**, set by a module:
+//! 2. **Per route**, set by a module, per client IP or per user:
 //!    ```ignore
 //!    let router = Router::new().route("/v1/contact", post(send_message));
 //!    RateLimit::per_minute("contact.send", 5).apply(router)
+//!    // Signed-in routes: per user, so mobile users sharing an IP (CGNAT)
+//!    // do not limit each other.
+//!    RateLimit::per_minute("notes.api", 120).per_user().apply(notes_router)
 //!    ```
 //! 3. **In a handler, with any key**, e.g. per user:
 //!    ```ignore
@@ -259,16 +262,32 @@ fn decide(bucket: &str, outcome: Result<(u8, u64), GuardError>) -> Result<(), Ap
     }
 }
 
-/// A per-IP limit for the routes of one router.
+/// A limit for the routes of one router, per client IP, or per user with
+/// [`per_user`](RateLimit::per_user).
 #[derive(Debug, Clone, Copy)]
 pub struct RateLimit {
     bucket: &'static str,
     quota: Quota,
+    per_user: bool,
 }
 
 impl RateLimit {
     pub const fn new(bucket: &'static str, quota: Quota) -> Self {
-        Self { bucket, quota }
+        Self {
+            bucket,
+            quota,
+            per_user: false,
+        }
+    }
+
+    /// Counts per user instead of per IP. The bearer token is fully verified
+    /// first (signature, revocation), so nobody can use up someone else's
+    /// quota; requests without a valid token are counted per IP, under a
+    /// separate key, and the handler still answers 401. The verified user is
+    /// kept in the request, so `AuthUser` and `Principal` do not verify again.
+    pub const fn per_user(mut self) -> Self {
+        self.per_user = true;
+        self
     }
 
     pub const fn per_minute(bucket: &'static str, limit: u32) -> Self {
@@ -282,7 +301,7 @@ impl RateLimit {
     }
 
     /// Limits every route of `router` (call after adding the routes). All
-    /// routes of `router` share one counter per client IP.
+    /// routes of `router` share one counter per client IP (or per user).
     pub fn apply<S>(self, router: Router<S>) -> Router<S>
     where
         S: Clone + Send + Sync + 'static,
@@ -299,11 +318,33 @@ async fn per_route(State(limit): State<RateLimit>, req: Request, next: Next) -> 
         );
         return next.run(req).await;
     };
-    let key = ip_key(&req);
+    let (key, req) = if limit.per_user {
+        let (mut parts, body) = req.into_parts();
+        let key = user_key(&mut parts).await;
+        (key, Request::from_parts(parts, body))
+    } else {
+        (ip_key(&req), req)
+    };
     if let Err(e) = limiter.check(limit.bucket, key, limit.quota).await {
         return e.into_response();
     }
     next.run(req).await
+}
+
+/// `u:<user_id>` for a valid token, `ip:<ip>` otherwise (no token, invalid,
+/// expired or revoked token: the handler answers 401 itself).
+async fn user_key(parts: &mut axum::http::request::Parts) -> String {
+    use axum::extract::OptionalFromRequestParts;
+    match <fw_auth::AuthUser as OptionalFromRequestParts<()>>::from_request_parts(parts, &()).await
+    {
+        Ok(Some(user)) => format!("u:{}", user.id()),
+        _ => {
+            let ip = client_ip::client_ip(parts)
+                .map(|ip| ip.to_string())
+                .unwrap_or_else(|| "unknown".to_string());
+            format!("ip:{ip}")
+        }
+    }
 }
 
 /// Global per-IP limit.
@@ -326,4 +367,106 @@ fn ip_key(req: &Request) -> String {
     client_ip::from_request(req)
         .map(|ip| ip.to_string())
         .unwrap_or_else(|| "unknown".to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+    use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+    use async_trait::async_trait;
+    use axum::http::Request as HttpRequest;
+    use fw_auth::{Auth, AuthConfig, AuthUser, FailMode, RevocationError, RevocationStore};
+    use fw_kernel::Secret;
+    use uuid::Uuid;
+
+    use super::user_key;
+
+    const SECRET: &str = "per-user-test-secret-0123456789abcdef";
+
+    struct NothingRevoked;
+
+    #[async_trait]
+    impl RevocationStore for NothingRevoked {
+        async fn is_revoked(&self, _: Uuid, _: Uuid) -> Result<bool, RevocationError> {
+            Ok(false)
+        }
+        async fn revoke_session(&self, _: Uuid, _: Duration) -> Result<(), RevocationError> {
+            Ok(())
+        }
+        async fn revoke_user(&self, _: Uuid, _: Duration) -> Result<(), RevocationError> {
+            Ok(())
+        }
+        async fn clear_user(&self, _: Uuid) -> Result<(), RevocationError> {
+            Ok(())
+        }
+    }
+
+    fn auth() -> Auth {
+        let config = AuthConfig {
+            jwt_secret: Secret::new(SECRET),
+            jwt_audience: "authenticated".into(),
+            jwt_max_lifetime: Duration::from_secs(300),
+            jwt_leeway: Duration::from_secs(30),
+            gotrue_url: "http://127.0.0.1:1".into(),
+            gotrue_timeout: Duration::from_secs(1),
+            revocation_fail_mode: FailMode::Open,
+        };
+        Auth::new(config, Arc::new(NothingRevoked)).unwrap()
+    }
+
+    fn token(user: Uuid) -> String {
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64;
+        let claims = serde_json::json!({
+            "sub": user, "session_id": Uuid::now_v7(), "role": "authenticated",
+            "aud": "authenticated", "iat": now, "exp": now + 300,
+        });
+        jsonwebtoken::encode(
+            &jsonwebtoken::Header::default(),
+            &claims,
+            &jsonwebtoken::EncodingKey::from_secret(SECRET.as_bytes()).unwrap(),
+        )
+        .unwrap()
+    }
+
+    async fn key_for(authorization: Option<&str>) -> (String, bool) {
+        let mut builder = HttpRequest::builder()
+            .uri("/")
+            .header("x-forwarded-for", "203.0.113.9");
+        if let Some(value) = authorization {
+            builder = builder.header("authorization", value);
+        }
+        let (mut parts, ()) = builder.body(()).unwrap().into_parts();
+        parts.extensions.insert(auth());
+        parts.extensions.insert(crate::client_ip::TrustedProxies(1));
+        let key = user_key(&mut parts).await;
+        (key, parts.extensions.get::<AuthUser>().is_some())
+    }
+
+    #[tokio::test]
+    async fn valid_tokens_count_per_user_and_are_kept_for_the_handler() {
+        let user = Uuid::now_v7();
+        let (key, cached) = key_for(Some(&format!("Bearer {}", token(user)))).await;
+        assert_eq!(key, format!("u:{user}"));
+        assert!(
+            cached,
+            "the verified user is reused by AuthUser and Principal"
+        );
+    }
+
+    #[tokio::test]
+    async fn requests_without_a_valid_token_count_per_ip() {
+        assert_eq!(key_for(None).await, ("ip:203.0.113.9".to_string(), false));
+        assert_eq!(
+            key_for(Some("Bearer not-a-jwt")).await,
+            ("ip:203.0.113.9".to_string(), false)
+        );
+        assert_eq!(
+            key_for(Some("Basic abc")).await,
+            ("ip:203.0.113.9".to_string(), false)
+        );
+    }
 }
