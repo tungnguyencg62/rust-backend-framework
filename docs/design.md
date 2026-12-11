@@ -601,6 +601,9 @@ async fn list(Query(p): Query<CursorParams>, ...) -> AppResult<Json<CursorPage<P
 | Toàn cục | IP client | `RATE_LIMIT_PER_MINUTE` (mặc định `0` = tắt); không áp dụng cho `/health`, `/ready` |
 | Theo nhóm route | IP client | `RateLimit::per_minute("contact.send", 5).apply(router)` |
 | Trong handler | tùy ý, ví dụ user id | `ctx.rate_limiter.check("posts.create", user.id(), Quota::per_minute(10)).await?` |
+| Theo nhóm route, theo user (Phase 10) | user id nếu token hợp lệ, không thì IP | `RateLimit::per_minute("notes.api", 120).per_user().apply(router)` |
+
+**Theo user (`.per_user()`)**: người dùng mobile qua mạng di động dùng chung IP (CGNAT), nên giới hạn theo IP chặn lẫn nhau. Với `.per_user()`, middleware xác minh token đầy đủ (chữ ký, danh sách thu hồi) **trước** khi đếm, rồi đếm theo `user_id` (key `...:u:<user_id>`); request không có token hoặc token sai đếm theo IP ở key riêng (`...:ip:<ip>`), handler vẫn trả 401 như thường. Người khác không đốt được hạn mức của nạn nhân, vì token phải hợp lệ. User đã xác minh được lưu trong request, nên `AuthUser`/`Principal` của handler không xác minh lần hai. `fw-http` phụ thuộc thêm `fw-auth` (không vòng: `fw-auth` chỉ phụ thuộc kernel).
 
 - Vượt giới hạn: 429 `rate_limited`, header `Retry-After` (giây, tối thiểu 1).
 - `RateLimit::per_minute(...).burst(n)` cho nhóm route; `RATE_LIMIT_BURST` cho giới hạn toàn cục (`0` = Sliding Window).
@@ -1194,6 +1197,26 @@ Kiểm tra framework qua HTTP và WebSocket thật, với Postgres, GoTrue, Redi
 
 ## 13. Docker Compose
 
+### Production (Phase 10)
+
+Kế hoạch chi tiết: `docs/Phase_10_plan.md`. Tóm tắt các quyết định:
+
+```
+App mobile ──https/wss──▶ Cloudflare ──Tunnel──▶ cloudflared ──http──▶ Caddy :80 ──▶ app :3000 /v1, /health, /ready
+                                                                              ├──▶ GoTrue :9999   /auth/v1/* (bỏ tiền tố)
+                                                                              └──▶ Centrifugo :8000 /connection/websocket
+```
+
+- **Một domain** (`API_DOMAIN`, ví dụ `api.example.com`), **Cloudflare Tunnel**: service `cloudflared` gọi ra Cloudflare, server không mở cổng nào ra internet, không cần chứng chỉ trên server. Caddy chỉ bind `127.0.0.1:8080` để thử trên chính server (qua SSH).
+- **Caddy** (`deploy/Caddyfile`): định tuyến như trên; chặn `/auth/v1/admin*`; không mở `/api` của Centrifugo, `/docs` (app tắt ở production), Adminer. IP thật: `trusted_proxies private_ranges` + `client_ip_headers CF-Connecting-IP`, rồi ghi `X-Forwarded-For` = IP đó cho app và GoTrue. App `TRUSTED_PROXY_HOPS=1`; GoTrue `GOTRUE_RATE_LIMIT_HEADER=X-Forwarded-For` (không đặt thì GoTrue không giới hạn theo IP). Lỗi của Caddy khi app hoặc GoTrue không trả lời (502, 503, 504) được trả dạng JSON của framework (`service_unavailable`).
+- **Image của app** (`Dockerfile`): build `rust:1.99-trixie`, chạy `gcr.io/distroless/cc-debian13:nonroot` (cùng Debian, có glibc và chứng chỉ CA, user không phải root, không có shell). Cache của BuildKit cho registry, git và `target`. Migration nằm trong binary. Healthcheck bằng lệnh mới `app healthcheck` (gọi `/ready` của chính nó; image không có `curl`).
+- **`deploy/docker-compose.yml`** (production), **`deploy/.env`** riêng (tạo bằng `bash scripts/init-env.sh deploy/.env`), không lẫn với `.env` khi dev. Không có Adminer, Mailpit. Postgres, Redis, GoTrue, Centrifugo không có `ports:`. Build ngay trên server (`up -d --build`); build ở nơi khác rồi đẩy lên registry được ghi trong tài liệu.
+- Email: **bắt buộc** SMTP thật, `AUTOCONFIRM=false`, giới hạn gửi email mặc định của GoTrue. Push: file service account đặt ở `secrets/` trên server, mount chỉ-đọc vào `/run/secrets` của container app; file phải đọc được bởi uid `65532` (user `nonroot` của image).
+- Sao lưu: `deploy/backup.sh` (`pg_dump` database `app` và `postgres` của GoTrue, giữ 14 bản), chạy bằng cron.
+- Kiểm tra: `scripts/check-deploy.sh` (repo framework) sinh dự án, build image, chạy stack production trên máy (thay Cloudflare bằng header `CF-Connecting-IP` giả lập), kiểm tra định tuyến, chặn, IP thật, rate limit theo user, JSON khi app tắt, tắt êm, CLI qua `docker compose run`, push với FCM giả.
+
+### Dev
+
 File `docker-compose.yml` nằm trong template (dự án sinh ra có sẵn). Các service: PostgreSQL, GoTrue, Redis, Centrifugo, Adminer. App **không** chạy trong compose: khi dev, app chạy trên máy bằng `cargo run`. Mọi port chỉ bind `127.0.0.1`.
 
 **Một file `.env` duy nhất** cho cả compose và app:
@@ -1237,6 +1260,6 @@ File `docker-compose.yml` nằm trong template (dự án sinh ra có sẵn). Cá
 | 7 | Storage giữ chỗ, số lượt publish theo TTL, template app + module mẫu `notes`, docker-compose + một `.env`, test end-to-end, tài liệu. Phát hành `v0.1.0` |
 | 8 | Xác thực cho production: xác nhận email (mã OTP và link, mẫu tiếng Việt, Mailpit khi dev), quên mật khẩu, Google và Apple (native và chuyển hướng), mật khẩu tối thiểu 8 ký tự, xóa tài khoản `DELETE /v1/auth/me` + `UserDataEraser` cho module |
 | 9 | Push notification qua FCM (Android và iOS): thiết bị gắn với phiên đăng nhập, gửi qua outbox, xử lý lỗi của FCM, dọn token cũ, FCM giả cho test |
-| 10 | Deploy: Dockerfile, compose production với Caddy, Cloudflare Tunnel, rate limit theo user, tài liệu deploy (kế hoạch đã duyệt: `docs/Phase_10_plan.md`). Phát hành `v0.2.0` |
+| 10 | Deploy: rate limit theo user, lệnh `healthcheck`, Dockerfile, compose production với Caddy và Cloudflare Tunnel, sao lưu, tài liệu deploy, `check-deploy.sh` (kế hoạch: `docs/Phase_10_plan.md`). Phát hành `v0.2.0` |
 
 Phase 0–8 đã xong; nhật ký từng phase nằm trong `docs/Phase_N.md`.
