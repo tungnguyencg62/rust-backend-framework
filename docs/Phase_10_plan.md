@@ -1,6 +1,6 @@
 # Kế hoạch Phase 10: đưa dự án lên production
 
-**Kế hoạch đã duyệt, chưa có code.** Viết khi còn đánh số là Phase 8; sau đó thứ tự đổi thành 8 Xác thực → 9 Push notification → 10 Deploy. Khi bắt đầu Phase 10, nội dung được ghi vào `docs/design.md` (commit 10.1) rồi mới code.
+**Đã làm xong**: kết quả, kiểm tra và hạn chế ở `docs/Phase_10.md`. Phần dưới là kế hoạch lúc duyệt, giữ nguyên để đối chiếu (một số chi tiết đổi khi làm, ví dụ image dùng Debian 13 thay vì 12, `API_EXTERNAL_URL` không có `/auth/v1`). Viết khi còn đánh số là Phase 8; sau đó thứ tự đổi thành 8 Xác thực → 9 Push notification → 10 Deploy. Khi bắt đầu Phase 10, nội dung được ghi vào `docs/design.md` (commit 10.1) rồi mới code.
 
 Đã chốt: một domain `api.example.com`, Caddy làm reverse proxy, Cloudflare đứng trước, frontend là app mobile (Kotlin, Flutter). Mọi quyết định D1–D10 ở mục 6 theo đề xuất.
 

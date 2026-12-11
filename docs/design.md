@@ -1263,4 +1263,4 @@ File `docker-compose.yml` nằm trong template (dự án sinh ra có sẵn). Cá
 | 9 | Push notification qua FCM (Android và iOS): thiết bị gắn với phiên đăng nhập, gửi qua outbox, xử lý lỗi của FCM, dọn token cũ, FCM giả cho test |
 | 10 | Deploy: rate limit theo user, lệnh `healthcheck`, Dockerfile, compose production với Caddy và Cloudflare Tunnel, sao lưu, tài liệu deploy, `check-deploy.sh` (kế hoạch: `docs/Phase_10_plan.md`). Phát hành `v0.2.0` |
 
-Phase 0–8 đã xong; nhật ký từng phase nằm trong `docs/Phase_N.md`.
+Phase 0–10 đã xong (`v0.1.0` sau Phase 7, `v0.2.0` sau Phase 10); nhật ký từng phase nằm trong `docs/Phase_N.md`.
