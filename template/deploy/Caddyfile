@@ -1,0 +1,72 @@
+# Single entry point of the API domain, behind Cloudflare (Tunnel).
+# cloudflared forwards https://API_DOMAIN to http://caddy:80.
+#
+#   /v1/*, /health, /ready      → app
+#   /auth/v1/*                  → GoTrue (prefix removed); /auth/v1/admin* blocked
+#   /connection/websocket       → Centrifugo (WebSocket)
+#   anything else               → 404
+{
+	# No HTTPS here: Cloudflare terminates TLS.
+	auto_https off
+	admin off
+	servers {
+		# The client IP is taken from CF-Connecting-IP when the request comes
+		# from the Docker network (cloudflared); otherwise the TCP peer.
+		trusted_proxies static private_ranges
+		client_ip_headers CF-Connecting-IP
+	}
+	log {
+		output stdout
+		format json
+	}
+}
+
+:80 {
+	request_body {
+		# The app refuses bodies over HTTP_BODY_LIMIT_BYTES (2 MiB) itself,
+		# with a JSON error; this only stops absurd uploads early.
+		max_size 10MB
+	}
+
+	# Forwarded to app and GoTrue: X-Forwarded-For is exactly the client IP
+	# (TRUSTED_PROXY_HOPS=1, GOTRUE_RATE_LIMIT_HEADER=X-Forwarded-For).
+	# Caddy forwards X-Request-Id as received.
+
+	handle /auth/v1/admin* {
+		header Content-Type application/json
+		respond `{"error":{"code":"not_found","message":"route not found"}}` 404
+	}
+
+	handle_path /auth/v1/* {
+		reverse_proxy auth:9999 {
+			header_up X-Forwarded-For {client_ip}
+		}
+	}
+
+	handle /connection/websocket {
+		reverse_proxy centrifugo:8000
+	}
+
+	@app path /v1/* /health /ready
+	handle @app {
+		reverse_proxy app:3000 {
+			header_up X-Forwarded-For {client_ip}
+		}
+	}
+
+	handle {
+		header Content-Type application/json
+		respond `{"error":{"code":"not_found","message":"route not found"}}` 404
+	}
+
+	# The upstream is down or did not answer: same JSON shape as the app.
+	handle_errors 502 503 504 {
+		header Content-Type application/json
+		header Retry-After 5
+		respond `{"error":{"code":"service_unavailable","message":"service temporarily unavailable"}}` 503
+	}
+	handle_errors 413 {
+		header Content-Type application/json
+		respond `{"error":{"code":"payload_too_large","message":"request body too large"}}` 413
+	}
+}

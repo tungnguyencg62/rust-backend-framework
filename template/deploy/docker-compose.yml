@@ -1,0 +1,206 @@
+# Production: Caddy, app, GoTrue, Centrifugo, Postgres, Redis, mail templates,
+# and cloudflared (Cloudflare Tunnel). Nothing listens on a public port: the
+# tunnel connects out to Cloudflare. Caddy listens on 127.0.0.1:8080 of the
+# server only, for checks over SSH.
+#
+#   bash scripts/init-env.sh deploy/.env       # once, then fill deploy/.env
+#   docker compose -f deploy/docker-compose.yml up -d --build
+#
+# Values come from deploy/.env (read automatically: it sits next to this file).
+# Step by step: docs/deploy.md.
+name: "{{project-name}}-prod"
+
+x-restart: &restart
+  restart: unless-stopped
+
+services:
+  caddy:
+    <<: *restart
+    image: caddy:2.11.9-alpine
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+    ports:
+      - "127.0.0.1:${CADDY_LOCAL_PORT:-8080}:80"
+    depends_on:
+      app:
+        condition: service_healthy
+
+  cloudflared:
+    <<: *restart
+    image: cloudflare/cloudflared:2026.12.0
+    # Started only with COMPOSE_PROFILES=tunnel (deploy/.env).
+    profiles: ["tunnel"]
+    command: ["tunnel", "--no-autoupdate", "run"]
+    environment:
+      # Required with the tunnel profile (docs/deploy.md, mục 2). Compose checks
+      # required variables even for profiles that are off, so it is not marked :?.
+      TUNNEL_TOKEN: ${CLOUDFLARE_TUNNEL_TOKEN:-}
+    depends_on:
+      - caddy
+
+  app:
+    <<: *restart
+    build:
+      context: ..
+      dockerfile: Dockerfile
+    image: ${APP_IMAGE:-{{project-name}}:latest}
+    environment:
+      APP_ENV: production
+      HOST: 0.0.0.0
+      PORT: 3000
+      LOG_FORMAT: json
+      RUST_LOG: ${RUST_LOG:-info,sqlx::postgres::notice=warn}
+      # Caddy sets X-Forwarded-For to the client IP.
+      TRUSTED_PROXY_HOPS: 1
+      DATABASE_URL: postgres://app_user:${APP_DB_PASSWORD:?thiếu APP_DB_PASSWORD trong deploy/.env}@db:5432/app
+      REDIS_URL: redis://:${REDIS_PASSWORD}@redis:6379/
+      JWT_SECRET: ${JWT_SECRET:?thiếu JWT_SECRET trong deploy/.env}
+      GOTRUE_URL: http://auth:9999
+      CENTRIFUGO_API_URL: http://centrifugo:8000
+      CENTRIFUGO_API_KEY: ${CENTRIFUGO_API_KEY}
+      CENTRIFUGO_TOKEN_SECRET: ${CENTRIFUGO_TOKEN_SECRET}
+      # Mobile apps are not subject to CORS; add web origins if any.
+      CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-}
+      # Push: /run/secrets/firebase-service-account.json, or empty (off).
+      PUSH_FCM_CREDENTIALS_FILE: ${PUSH_FCM_CREDENTIALS_FILE:-}
+      SHUTDOWN_TIMEOUT_SECS: 20
+    volumes:
+      # Files of ../secrets (e.g. the Firebase service account), read-only.
+      - ../secrets:/run/secrets:ro
+    # Give in-flight requests and jobs time to finish (SHUTDOWN_TIMEOUT_SECS).
+    stop_grace_period: 30s
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      auth:
+        condition: service_started
+      centrifugo:
+        condition: service_healthy
+
+  db:
+    <<: *restart
+    image: postgres:18
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?thiếu POSTGRES_PASSWORD trong deploy/.env}
+      POSTGRES_DB: postgres
+      AUTH_DB_PASSWORD: ${AUTH_DB_PASSWORD:?thiếu AUTH_DB_PASSWORD trong deploy/.env}
+      APP_DB_PASSWORD: ${APP_DB_PASSWORD}
+    volumes:
+      - pg_data:/var/lib/postgresql
+      - ../docker/postgres/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres -d postgres"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+
+  redis:
+    <<: *restart
+    image: redis:8.6.4
+    command: ["redis-server", "--requirepass", "${REDIS_PASSWORD:?thiếu REDIS_PASSWORD trong deploy/.env}"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "--no-auth-warning", "-a", "${REDIS_PASSWORD}", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+
+  auth:
+    <<: *restart
+    image: supabase/gotrue:v2.197.0
+    environment:
+      GOTRUE_API_HOST: 0.0.0.0
+      GOTRUE_API_PORT: 9999
+      # Public address. Caddy forwards /auth/v1/* here without the prefix.
+      # GoTrue resolves its paths (/verify) from the root of this URL, so the
+      # prefix goes into the paths of the email links, not into the URL.
+      API_EXTERNAL_URL: https://${API_DOMAIN:?thiếu API_DOMAIN trong deploy/.env}
+      GOTRUE_MAILER_URLPATHS_CONFIRMATION: /auth/v1/verify
+      GOTRUE_MAILER_URLPATHS_RECOVERY: /auth/v1/verify
+      GOTRUE_MAILER_URLPATHS_EMAIL_CHANGE: /auth/v1/verify
+      GOTRUE_MAILER_URLPATHS_INVITE: /auth/v1/verify
+      GOTRUE_API_REQUEST_ID_HEADER: X-Request-Id
+      # Per-IP limits use the client IP Caddy writes here.
+      GOTRUE_RATE_LIMIT_HEADER: X-Forwarded-For
+      GOTRUE_DB_DRIVER: postgres
+      GOTRUE_DB_DATABASE_URL: postgres://supabase_auth_admin:${AUTH_DB_PASSWORD}@db:5432/postgres
+      GOTRUE_SITE_URL: ${AUTH_SITE_URL:?thiếu AUTH_SITE_URL trong deploy/.env}
+      GOTRUE_URI_ALLOW_LIST: ${AUTH_URI_ALLOW_LIST:-}
+      GOTRUE_DISABLE_SIGNUP: "false"
+      GOTRUE_PASSWORD_MIN_LENGTH: ${AUTH_PASSWORD_MIN_LENGTH:-8}
+      GOTRUE_JWT_SECRET: ${JWT_SECRET}
+      GOTRUE_JWT_EXP: 300
+      GOTRUE_JWT_AUD: authenticated
+      GOTRUE_JWT_DEFAULT_GROUP_NAME: authenticated
+      # Production: email must be confirmed (required for safe Google sign-in).
+      GOTRUE_MAILER_AUTOCONFIRM: "false"
+      GOTRUE_MAILER_OTP_LENGTH: 6
+      GOTRUE_MAILER_OTP_EXP: 3600
+      GOTRUE_SMTP_HOST: ${SMTP_HOST:?thiếu SMTP_HOST trong deploy/.env}
+      GOTRUE_SMTP_PORT: ${SMTP_PORT:-587}
+      GOTRUE_SMTP_USER: ${SMTP_USER:-}
+      GOTRUE_SMTP_PASS: ${SMTP_PASS:-}
+      GOTRUE_SMTP_ADMIN_EMAIL: ${SMTP_SENDER_EMAIL:?thiếu SMTP_SENDER_EMAIL trong deploy/.env}
+      GOTRUE_SMTP_SENDER_NAME: ${SMTP_SENDER_NAME:-App}
+      # GoTrue defaults: 60 s between two emails to one address, 30 emails an hour.
+      # Raise GOTRUE_RATE_LIMIT_EMAIL_SENT to what your SMTP provider allows.
+      GOTRUE_RATE_LIMIT_EMAIL_SENT: ${AUTH_EMAIL_PER_HOUR:-30}
+      GOTRUE_MAILER_TEMPLATES_CONFIRMATION: http://mail-templates/confirmation.html
+      GOTRUE_MAILER_TEMPLATES_RECOVERY: http://mail-templates/recovery.html
+      GOTRUE_MAILER_TEMPLATES_EMAIL_CHANGE: http://mail-templates/email_change.html
+      GOTRUE_MAILER_TEMPLATES_MAGIC_LINK: http://mail-templates/magic_link.html
+      GOTRUE_MAILER_SUBJECTS_CONFIRMATION: "Mã xác nhận tài khoản"
+      GOTRUE_MAILER_SUBJECTS_RECOVERY: "Mã đặt lại mật khẩu"
+      GOTRUE_MAILER_SUBJECTS_EMAIL_CHANGE: "Xác nhận email mới"
+      GOTRUE_MAILER_SUBJECTS_MAGIC_LINK: "Mã đăng nhập"
+      GOTRUE_EXTERNAL_GOOGLE_ENABLED: ${AUTH_GOOGLE_ENABLED:-false}
+      GOTRUE_EXTERNAL_GOOGLE_CLIENT_ID: ${AUTH_GOOGLE_CLIENT_IDS:-}
+      GOTRUE_EXTERNAL_GOOGLE_SECRET: ${AUTH_GOOGLE_SECRET:-}
+      GOTRUE_EXTERNAL_GOOGLE_REDIRECT_URI: https://${API_DOMAIN}/auth/v1/callback
+      GOTRUE_EXTERNAL_GOOGLE_SKIP_NONCE_CHECK: ${AUTH_GOOGLE_SKIP_NONCE_CHECK:-false}
+      GOTRUE_EXTERNAL_APPLE_ENABLED: ${AUTH_APPLE_ENABLED:-false}
+      GOTRUE_EXTERNAL_APPLE_CLIENT_ID: ${AUTH_APPLE_CLIENT_IDS:-}
+      GOTRUE_EXTERNAL_APPLE_SECRET: ${AUTH_APPLE_SECRET:-}
+      GOTRUE_EXTERNAL_APPLE_REDIRECT_URI: https://${API_DOMAIN}/auth/v1/callback
+      GOTRUE_EXTERNAL_IOS_BUNDLE_ID: ${AUTH_IOS_BUNDLE_ID:-}
+    depends_on:
+      db:
+        condition: service_healthy
+      mail-templates:
+        condition: service_started
+
+  mail-templates:
+    <<: *restart
+    image: caddy:2.11.9-alpine
+    command: ["caddy", "file-server", "--root", "/srv", "--listen", ":80"]
+    volumes:
+      - ../docker/gotrue/templates:/srv:ro
+
+  centrifugo:
+    <<: *restart
+    image: centrifugo/centrifugo:v6.8.1
+    command: ["centrifugo"]
+    # Namespaces, audience, issuer: generated from the code (README of the project).
+    env_file: ../docker/centrifugo/centrifugo.env
+    environment:
+      CENTRIFUGO_CLIENT_TOKEN_HMAC_SECRET_KEY: ${CENTRIFUGO_TOKEN_SECRET:?thiếu CENTRIFUGO_TOKEN_SECRET trong deploy/.env}
+      CENTRIFUGO_HTTP_API_KEY: ${CENTRIFUGO_API_KEY:?thiếu CENTRIFUGO_API_KEY trong deploy/.env}
+      CENTRIFUGO_HEALTH_ENABLED: "true"
+      # Browsers may connect only from these origins; mobile apps send none.
+      CENTRIFUGO_CLIENT_ALLOWED_ORIGINS: ${CENTRIFUGO_ALLOWED_ORIGINS:-https://${API_DOMAIN}}
+    ulimits:
+      nofile:
+        soft: 65535
+        hard: 65535
+    healthcheck:
+      test: ["CMD", "wget", "--quiet", "--spider", "http://127.0.0.1:8000/health"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+
+volumes:
+  pg_data:
+  caddy_data:
