@@ -121,7 +121,7 @@ sequenceDiagram
     participant I as infrastructure.rs
     participant DB as PostgreSQL
     C->>FW: PATCH /v1/notes/{id} {"title":"Mới"} + Bearer token
-    FW->>FW: request id, CORS, rate limit "notes.api"
+    FW->>FW: request id, CORS, rate limit "notes.api" (theo user)
     FW->>H: Principal (JWT + permission), Path(id), ValidatedJson
     Note over FW,H: độ dài sai → 422, token sai → 401 (handler không chạy)
     H->>A: service.update(&principal, id, Changes)
@@ -159,6 +159,7 @@ Nguyên tắc chung: xác định thay đổi thuộc tầng nào (bảng dướ
 | Luật nghiệp vụ | `domain.rs` (+ test), cách đổi lỗi thành HTTP ở `application.rs` |
 | Ai được làm gì | `perms.rs`, kiểm tra ở `application.rs` |
 | Route, JSON vào/ra, validation độ dài | `http.rs` |
+| Giới hạn request | `http.rs`: `RateLimit::per_minute("notes.api", 120).per_user()` (bỏ `.per_user()` để đếm theo IP) |
 | Việc chạy nền | `jobs.rs`, đăng ký ở `lib.rs::jobs`, đẩy ở `application.rs` |
 | Event realtime | `application.rs`; namespace mới ở `lib.rs` |
 | Push notification | `application.rs` (`self.push.send`) |

@@ -6,6 +6,7 @@ Tài liệu khác:
 - `README.md` của dự án: cách chạy, thử API, thêm module.
 - [docs/module.md](https://github.com/tungnguyencg62/rust-backend-framework/blob/main/docs/module.md) của framework: file nào trong module làm gì.
 - [docs/design.md](https://github.com/tungnguyencg62/rust-backend-framework/blob/main/docs/design.md) của framework: mọi quyết định thiết kế, mọi biến môi trường.
+- [deploy.md](deploy.md): đưa lên production (Docker, Caddy, Cloudflare Tunnel).
 
 ## 1. Dịch vụ và port
 
@@ -51,7 +52,7 @@ flowchart LR
 
 - Port của app đổi bằng `PORT` trong `.env`. Port của các container đổi trong `docker-compose.yml` (mục `ports`); đổi port GoTrue, Redis, Centrifugo thì sửa luôn `GOTRUE_URL`, `REDIS_URL`, `CENTRIFUGO_API_URL` trong `.env`.
 - Mọi port chỉ mở trên `127.0.0.1`: máy khác trong mạng không gọi được.
-- Ở production, thường đặt một reverse proxy (nginx, Caddy) để gom về một domain, ví dụ `/auth/*` → GoTrue, `/connection/*` → Centrifugo, còn lại → app. Dự án chưa có phần này.
+- Ở production, Caddy gom cả ba về một domain: `/v1/*` → app, `/auth/v1/*` → GoTrue, `/connection/websocket` → Centrifugo; các port còn lại không mở ra ngoài. Xem [deploy.md](deploy.md).
 
 ## 2. URL có sẵn của app (port 3000)
 
@@ -160,9 +161,12 @@ Redis không chứa dữ liệu chính; mất dữ liệu Redis không mất gì
 | Ở đâu | Giới hạn | Kiểu |
 |---|---|---|
 | Toàn bộ app | Tắt (bật bằng `RATE_LIMIT_PER_MINUTE`) | Theo IP |
-| Route `/v1/notes...` | 120 request/phút/IP | Sliding Window (`notes/src/http.rs`: `RateLimit::per_minute("notes.api", 120)`) |
+| Route `/v1/notes...` | 120 request/phút/user | Sliding Window (`notes/src/http.rs`: `RateLimit::per_minute("notes.api", 120).per_user()`) |
 
-Vượt giới hạn: `429 rate_limited` kèm header `Retry-After`. Giới hạn theo user (ví dụ tạo tối đa 10 note/phút) viết trong handler:
+- `.per_user()` đếm theo user đã đăng nhập (token hợp lệ), nên nhiều người dùng chung một IP (mạng di động, wifi công ty) không chặn lẫn nhau. Request không có token hoặc token sai vẫn đếm theo IP. Bỏ `.per_user()` thì đếm theo IP.
+- Vượt giới hạn: `429 rate_limited` kèm header `Retry-After`.
+
+Giới hạn riêng cho một thao tác (ví dụ tạo tối đa 10 note/phút) viết trong handler:
 
 ```rust
 s.limiter.check("notes.create", principal.user_id(), Quota::per_minute(10).burst(3)).await?;
@@ -256,6 +260,7 @@ Postgres
 | `cargo run -- revoke-role --user-id <uuid> --role <role>` | Bỏ role |
 | `cargo run -- jobs list\|show\|retry\|cancel\|purge-dead` | Xem và sửa hàng đợi job |
 | `cargo run -- realtime config` | In cấu hình Centrifugo sinh từ code (không cần DB) |
+| `cargo run -- healthcheck` | Gọi `GET /ready` của app đang chạy trên `127.0.0.1:PORT`, thoát 0 hoặc 1. Image Docker dùng lệnh này làm healthcheck (`/app/server healthcheck`), vì image không có curl |
 
 ## 12. Biến môi trường trong `.env`
 
@@ -268,7 +273,7 @@ Postgres
 | Push | `PUSH_FCM_CREDENTIALS_FILE` (tắt mặc định) | [push.md](push.md) |
 | Xác thực (chỉ compose đọc) | `AUTH_EMAIL_AUTOCONFIRM`, `AUTH_PASSWORD_MIN_LENGTH`, `AUTH_EXTERNAL_URL`, `AUTH_SITE_URL`, `AUTH_URI_ALLOW_LIST`, `SMTP_*`, `AUTH_GOOGLE_*`, `AUTH_APPLE_*`, `AUTH_IOS_BUNDLE_ID` | [auth.md](auth.md) |
 
-Mọi biến khác có giá trị mặc định (bảng đầy đủ trong `docs/design.md` của framework); thêm vào `.env` khi cần đổi.
+Mọi biến khác có giá trị mặc định (bảng đầy đủ trong `docs/design.md` của framework); thêm vào `.env` khi cần đổi. Production dùng file riêng `deploy/.env` ([deploy.md](deploy.md), mục 3).
 
 ## 13. Lỗi đến từ đâu, frontend xử lý thế nào
 
@@ -281,6 +286,15 @@ Frontend nói chuyện với 3 dịch vụ (mục 1), và mỗi dịch vụ tự
 | Centrifugo :8000 | WebSocket | Mã đóng kết nối (close code) và `reason` | số mã |
 
 Push notification không có lỗi phía app mobile: server gửi, Firebase SDK nhận. Lỗi gửi nằm trong log của server ([push.md](push.md), mục 7).
+
+Ở production, ba dịch vụ cùng nằm sau `https://api.example.com` (GoTrue ở `/auth/v1`), dạng lỗi giữ nguyên. Có thêm hai nguồn lỗi đứng trước chúng:
+
+| Nguồn | Khi nào | Dạng |
+|---|---|---|
+| Caddy | App hoặc GoTrue chưa chạy, đang khởi động lại | `503 {"error":{"code":"service_unavailable",...}}`, header `Retry-After: 5` |
+| Cloudflare | Server không kết nối được (tunnel đứt, server tắt) | HTML, mã 502, 520–524, 530 |
+
+Lỗi 5xx mà body không phải JSON thì coi là "máy chủ tạm thời không truy cập được" và thử lại sau ([deploy.md](deploy.md), mục 8).
 
 ### App (framework)
 
@@ -337,14 +351,13 @@ Mã 3500, 3501 lấy từ Centrifugo v6.8.1 đang chạy (gửi token rác, gử
 
 ### Vì sao không gom mọi lỗi qua app
 
-Framework cố ý không làm proxy cho GoTrue (`design.md`, mục 5): làm proxy thì app phải viết lại mọi chức năng của GoTrue (đăng ký, đăng nhập, refresh, quên mật khẩu, OAuth, magic link) và mọi request đăng nhập đều đi qua app. Đổi lại, frontend phải xử lý ba dạng lỗi như trên; dùng hai SDK (`@supabase/auth-js`, `centrifuge-js`) thì phần lớn việc này đã có sẵn. Nếu cần một domain duy nhất, đặt reverse proxy phía trước (mục 1), dạng lỗi vẫn giữ nguyên.
+Framework cố ý không làm proxy cho GoTrue (`design.md`, mục 5): làm proxy thì app phải viết lại mọi chức năng của GoTrue (đăng ký, đăng nhập, refresh, quên mật khẩu, OAuth, magic link) và mọi request đăng nhập đều đi qua app. Đổi lại, frontend phải xử lý ba dạng lỗi như trên; dùng hai SDK (`@supabase/auth-js`, `centrifuge-js`) thì phần lớn việc này đã có sẵn. Ở production, Caddy gom về một domain (mục 1) mà không đổi dạng lỗi.
 
 ## 14. Chưa có
 
-- SMTP thật cho production (khi dev dùng Mailpit); xem [auth.md](auth.md), mục 8.
 - Lưu file: framework chỉ có trait `Storage`, chưa có implementation.
-- Dockerfile cho app; reverse proxy gom một domain.
 - CI.
+- Chạy nhiều server: `deploy/` chạy mọi thứ trên một server.
 
 ## 15. Xem nhanh khi chạy
 

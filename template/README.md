@@ -1,6 +1,6 @@
 # {{project-name}}
 
-Ứng dụng REST API tạo từ template của [rust-backend-framework](https://github.com/tungnguyencg62/rust-backend-framework). Có sẵn đăng nhập (GoTrue), phân quyền, background job, realtime (Centrifugo), push notification (Firebase, tắt mặc định) và module mẫu `notes`.
+Ứng dụng REST API tạo từ template của [rust-backend-framework](https://github.com/tungnguyencg62/rust-backend-framework). Có sẵn đăng nhập (GoTrue), phân quyền, background job, realtime (Centrifugo), push notification (Firebase, tắt mặc định), cấu hình production (Docker, Caddy, Cloudflare Tunnel) và module mẫu `notes`.
 
 **Dự án đã có sẵn những gì** (dịch vụ và port, mọi URL, phân quyền, middleware, Redis, rate limit, job, realtime, database, CLI): [docs/built-in.md](docs/built-in.md).
 
@@ -88,6 +88,10 @@ Quên mật khẩu, Google, Apple, deep link cho app mobile: [docs/auth.md](docs
 
 Tắt mặc định. Tạo project Firebase, đặt file service account vào `secrets/firebase-service-account.json`, bỏ `#` ở dòng `PUSH_FCM_CREDENTIALS_FILE` trong `.env`, khởi động lại. Từng bước, kể cả phần app mobile: [docs/push.md](docs/push.md).
 
+## Đưa lên production
+
+Một server Linux chạy `docker compose -f deploy/docker-compose.yml up -d --build`: app, GoTrue, Centrifugo, Postgres, Redis sau Caddy và Cloudflare Tunnel, một domain cho app mobile (`https://api.example.com`). Từng bước, sao lưu, cập nhật: [docs/deploy.md](docs/deploy.md).
+
 ## Realtime
 
 Frontend dùng [centrifuge-js](https://github.com/centrifugal/centrifuge-js). Mỗi user tự động nhận event trên channel riêng `user:#<user_id>`. Module `notes` gửi:
@@ -144,6 +148,8 @@ Không cần realtime thì xóa `CENTRIFUGO_API_URL` khỏi `.env`; các lệnh 
 ├── Cargo.toml            # workspace: phiên bản framework, danh sách module
 ├── .env.example          # mẫu của .env
 ├── docker-compose.yml    # hạ tầng khi dev
+├── Dockerfile            # image của app cho production
+├── deploy/               # production: docker-compose.yml, Caddyfile, .env.example, backup.sh
 ├── docker/
 │   ├── postgres/init/    # tạo database "app" và user (chạy một lần)
 │   ├── gotrue/templates/ # mẫu email tiếng Việt
@@ -152,6 +158,7 @@ Không cần realtime thì xóa `CENTRIFUGO_API_URL` khỏi `.env`; các lệnh 
 ├── docs/built-in.md      # những gì framework có sẵn
 ├── docs/auth.md          # đăng ký, xác nhận email, Google, Apple, xóa tài khoản
 ├── docs/push.md          # push notification: tạo project Firebase, app mobile, gửi từ module
+├── docs/deploy.md        # đưa lên production
 ├── secrets/              # file bí mật khi dev (service account Firebase), không commit
 ├── app/src/main.rs       # đăng ký các module
 └── modules/

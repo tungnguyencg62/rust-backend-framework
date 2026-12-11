@@ -22,12 +22,13 @@ async fn main() -> std::process::ExitCode {
 | Xác thực | Token của GoTrue (HS256), xác nhận email bằng mã hoặc link (mẫu tiếng Việt), quên mật khẩu, Google và Apple (native và qua trình duyệt), logout từng phiên, ban/unban, xóa tài khoản (`DELETE /v1/auth/me`, module tự khai báo dữ liệu cần xóa), danh sách thu hồi trên Redis |
 | Phân quyền | Role và permission lưu trong DB, role `admin` và `member`, route quản trị `/v1/admin/...`, lệnh `create-admin`, `grant-role` |
 | REST | Lỗi JSON thống nhất `{error: {code, message, details, request_id}}`, validation, phân trang cursor và số trang, CORS, giới hạn body, timeout |
-| Rate limit | Sliding Window và Token Bucket (GCRA) trên Redis, theo IP hoặc theo user; Redis lỗi thì cho qua (circuit breaker) |
+| Rate limit | Sliding Window và Token Bucket (GCRA) trên Redis, theo IP hoặc theo user (`RateLimit::per_user()`); Redis lỗi thì cho qua (circuit breaker) |
 | Job nền | Hàng đợi trên PostgreSQL, đẩy job trong cùng transaction, thử lại có backoff, timeout, độ ưu tiên, cron, CLI `jobs` |
 | Realtime | Centrifugo: publish qua outbox, channel riêng của từng user, policy cho subscribe, cấu hình Centrifugo sinh từ code; logout và ban ngắt WebSocket |
 | Push notification | Firebase Cloud Messaging cho Android và iOS (tùy chọn): thiết bị gắn với phiên đăng nhập, gửi qua outbox, xóa token chết, thử lại đúng thiết bị lỗi, dọn thiết bị cũ |
 | Database | Migration của framework và mọi module gộp thành một chuỗi, chạy lúc khởi động |
-| Vận hành | `/health`, `/ready`, log JSON có request id, tắt êm (graceful shutdown), OpenAPI và Swagger UI |
+| Vận hành | `/health`, `/ready`, lệnh `healthcheck`, log JSON có request id, tắt êm (graceful shutdown), OpenAPI và Swagger UI |
+| Production | Dự án mới có `Dockerfile` (distroless, khoảng 60 MB) và `deploy/`: Caddy gom app, GoTrue, Centrifugo về một domain sau Cloudflare Tunnel, IP thật của client, lỗi JSON khi dịch vụ chưa chạy, script sao lưu |
 | Lưu file | Chỉ có trait `Storage` (giữ chỗ) |
 
 ## Bắt đầu
@@ -63,9 +64,9 @@ flowchart BT
 
 ```
 crates/          # các crate của framework (fw là cửa vào)
-template/        # khung dự án mới cho cargo-generate: workspace, module notes, docker-compose, .env.example
+template/        # khung dự án mới cho cargo-generate: workspace, module notes, docker-compose, Dockerfile, deploy/
 tests/e2e/       # test end-to-end với dịch vụ thật
-scripts/         # dev-stack.sh, e2e.sh, check-template.sh
+scripts/         # dev-stack.sh, e2e.sh, check-template.sh, check-deploy.sh
 docs/            # tài liệu
 examples/        # dự án cũ order-api, chỉ để tham khảo
 ```
@@ -78,6 +79,7 @@ examples/        # dự án cũ order-api, chỉ để tham khảo
 | [template/docs/built-in.md](template/docs/built-in.md) | Dự án mới có sẵn những gì: port, URL, phân quyền, middleware, job, realtime, database, CLI |
 | [template/docs/auth.md](template/docs/auth.md) | Đăng ký, xác nhận email, quên mật khẩu, Google, Apple, xóa tài khoản (cho app mobile) |
 | [template/docs/push.md](template/docs/push.md) | Push notification: tạo project Firebase từng bước, đặt file ở đâu, app mobile, gửi từ module |
+| [template/docs/deploy.md](template/docs/deploy.md) | Đưa lên production: Cloudflare Tunnel, Caddy, `deploy/.env`, cập nhật, sao lưu, sự cố |
 | [module.md](docs/module.md) | Viết module: file nào làm gì, luồng request và job, sửa và thêm module |
 | [template.md](docs/template.md) | cargo-generate, tạo tag phiên bản, nâng cấp framework |
 | [fw.md](docs/fw.md) | Bên trong crate `fw`: khởi động, gọi module, chạy example để kiểm tra |
@@ -94,10 +96,11 @@ cargo test --workspace --all-features     # unit test; test e2e tự bỏ qua kh
 
 bash scripts/e2e.sh                       # test end-to-end: dựng hạ tầng, chạy example, chạy test, dọn
 bash scripts/check-template.sh            # template sinh ra dự án biên dịch và qua test được
+bash scripts/check-deploy.sh              # dự án sinh ra chạy được bằng deploy/docker-compose.yml (build image, gọi qua Caddy)
 bash scripts/dev-stack.sh up              # hạ tầng để chạy example bằng tay (docs/fw.md, mục 5)
 ```
 
-`scripts/e2e.sh` và `dev-stack.sh` dùng các port 5432, 6379, 8000, 8025, 8081, 9999 và 3000.
+`scripts/e2e.sh` và `dev-stack.sh` dùng các port 5432, 6379, 8000, 8025, 8081, 9999 và 3000. `check-deploy.sh` dùng 18080, 18025 và 9988, chạy được cùng lúc với chúng.
 
 ## Phiên bản
 

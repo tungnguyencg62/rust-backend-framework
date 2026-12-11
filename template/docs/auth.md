@@ -274,6 +274,6 @@ Phần deploy sẽ có hướng dẫn đầy đủ. Những điểm của xác t
 
 - `AUTH_EMAIL_AUTOCONFIRM=false`, SMTP thật (`SMTP_HOST`, `SMTP_PORT=587`, `SMTP_USER`, `SMTP_PASS`, `SMTP_SENDER_EMAIL` thuộc domain đã cấu hình SPF/DKIM).
 - **Bỏ hai giá trị nới của dev** trong `docker-compose.yml`: `GOTRUE_SMTP_MAX_FREQUENCY` (về 60 giây) và `GOTRUE_RATE_LIMIT_EMAIL_SENT` (về 30/giờ, hoặc theo hạn mức của nhà cung cấp SMTP).
-- `AUTH_EXTERNAL_URL=https://api.example.com/auth/v1`; sửa redirect URI của client Google Web và return URL của Apple cho khớp.
+- Địa chỉ public của GoTrue, link trong email và redirect URI được `deploy/docker-compose.yml` đặt từ `API_DOMAIN` (`docs/deploy.md`). Redirect URI của client Google Web và return URL của Apple: `https://api.example.com/auth/v1/callback`.
 - `AUTH_SITE_URL`: trang web của bạn (hoặc trang "Email đã xác nhận, hãy quay lại app").
 - `AUTH_URI_ALLOW_LIST`: deep link thật của app.
