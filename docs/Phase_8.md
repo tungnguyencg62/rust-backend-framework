@@ -1,6 +1,6 @@
 # Phase 8: Xác thực cho production (email, Google, Apple, xóa tài khoản)
 
-Tài liệu tóm tắt Phase 8: kết quả là gì, code nằm ở đâu, các luồng đăng ký và xóa tài khoản chạy thế nào, đã kiểm tra gì. Quyết định thiết kế nằm trong `docs/design.md`, mục 5. Hướng dẫn cho người làm app mobile: `template/docs/auth.md`.
+Tài liệu tóm tắt Phase 8: kết quả là gì, code nằm ở đâu, các luồng đăng ký và xóa tài khoản chạy thế nào, đã kiểm tra gì, và **hướng dẫn đăng ký đăng nhập Google trên Google Cloud Console** (mục 7). Quyết định thiết kế nằm trong `docs/design.md`, mục 5. Hướng dẫn cho người làm app mobile: `template/docs/auth.md`.
 
 ## 1. Kết quả của Phase 8
 
@@ -56,6 +56,7 @@ tests/e2e/
 | 8.7 | e2e: user xác nhận email qua Mailpit; test email, provider, xóa tài khoản; sửa test 413 |
 | 8.8 | `template/docs/auth.md`; cập nhật `built-in.md`, README, quickstart, `module.md`, `fw.md` |
 | 8.9 | Tài liệu này |
+| 8.10 | Hướng dẫn đăng ký Google từng bước (mục 7, và `template/docs/auth.md` mục 5) |
 
 ## 4. Các luồng
 
@@ -154,9 +155,153 @@ Mọi test cũ giờ dùng user đã xác nhận email qua Mailpit. Kiểm tra r
 ## 6. Hạn chế còn lại
 
 - **Template trên `main` cần framework mới hơn `v0.1.0`**: module `notes` dùng `erase_sql`, chưa có ở `v0.1.0`. Dự án tạo bằng `--tag v0.1.0` vẫn đúng (template cũ); tạo từ `main` mà không đổi tag `fw` thì không biên dịch được. Cần phát hành tag mới (xem báo cáo cuối phase).
-- Đăng nhập Google và Apple thật chưa thử: cần client ID của bạn và app thử trên máy thật.
+- Đăng nhập Google và Apple thật chưa thử: cần client ID của bạn (mục 7) và app thử trên máy thật. Có thể thử Google trước bằng trình duyệt (mục 7.7).
 - SMTP thật, SPF/DKIM, tên miền gửi email: làm ở Phase 10.
 - `DELETE /v1/auth/me` chỉ cần access token, không hỏi lại mật khẩu. Token sống 5 phút và bị thu hồi khi logout, nhưng token bị lộ vẫn đủ để xóa tài khoản trong thời gian đó.
 - Chưa có lệnh CLI hay route admin để xóa user khác (ví dụ khi nhận yêu cầu qua email); có thể thêm, dùng lại cùng job.
 - Magic link và đổi email có mẫu tiếng Việt nhưng chưa có test e2e.
 - Đổi mẫu email phải `docker compose restart auth`.
+
+## 7. Hướng dẫn: đăng ký đăng nhập Google (Google Cloud Console)
+
+Bản này giống hệt `template/docs/auth.md`, mục 5 (dự án sinh ra có file đó ở `docs/auth.md`). Google chỉ cấp ID token cho app đã đăng ký: phải có một **project trên Google Cloud** và các **OAuth client** trong đó. Không tốn phí. Giao diện Google đổi theo thời gian; tên menu dưới đây theo tài liệu Google hiện tại (khu vực **Google Auth Platform**: Branding, Audience, Clients).
+
+**Kết quả cần có:**
+
+| Thứ | Dùng ở đâu |
+|---|---|
+| Client ID loại **Web application** (+ client secret) | Server: `AUTH_GOOGLE_CLIENT_IDS`, `AUTH_GOOGLE_SECRET`. App Android: `serverClientId` |
+| Client ID loại **Android** (package + SHA-1) | Không ghi vào đâu cả: Google dùng nó để nhận ra app Android là thật |
+| Client ID loại **iOS** (bundle ID) | Server: `AUTH_GOOGLE_CLIENT_IDS`. App iOS: `GIDClientID`, URL scheme |
+
+### 7.1 Bước 1: chọn project
+
+- **Đã làm push notification** (Phase 9, `docs/Phase_9.md` mục 7): project Firebase **chính là** một project Google Cloud. Mở https://console.cloud.google.com, chọn project đó ở ô chọn project trên cùng. Dùng chung một project cho push và đăng nhập là bình thường.
+- Chưa có: https://console.cloud.google.com → ô chọn project → **New project** → đặt tên (ví dụ `shop-api`) → **Create**.
+
+Nên tách project dev và production, như push (Phase 9).
+
+### 7.2 Bước 2: màn hình đồng ý (Branding, Audience)
+
+1. Menu ☰ → **APIs & Services** → **OAuth consent screen** (Google chuyển sang **Google Auth Platform**). Lần đầu: **Get started**.
+2. **App information**: tên app (người dùng thấy khi đăng nhập; không được chứa chữ "Google"), **User support email**.
+3. **Audience**: chọn **External** (mọi tài khoản Google). Internal chỉ dành cho tổ chức Google Workspace.
+4. **Contact information**: email nhận thông báo của Google → đồng ý điều khoản → **Create**.
+5. **Data Access**: không cần thêm gì. Đăng nhập chỉ dùng `openid`, `email`, `profile`, là các scope cơ bản.
+
+Trạng thái **Testing** hay **In production** (trang **Audience**):
+- Chỉ dùng `openid`, `email`, `profile` thì ở cả hai trạng thái, **mọi** tài khoản Google đăng nhập được, không cần thêm "test users", không có màn hình cảnh báo app chưa xác minh.
+- Khi phát hành app, bấm **Publish app**. Muốn màn hình đăng nhập hiện **tên và logo** của app: trang **Branding** cần trang chủ, chính sách quyền riêng tư, điều khoản trên domain của bạn (thêm domain vào **Authorized domains**), rồi **Verify branding**. Không làm thì Google chỉ hiện tên domain.
+
+### 7.3 Bước 3: client Web application
+
+1. **Google Auth Platform** → **Clients** → **Create client** → Application type **Web application**, tên `shop-api server`.
+2. **Authorized redirect URIs** → **Add URI** (chỉ cần cho đăng nhập qua trình duyệt):
+   - Dev: `http://localhost:9999/callback`
+   - Production: `https://api.example.com/auth/v1/callback`
+
+   Phải đúng `{AUTH_EXTERNAL_URL}/callback`. Google chỉ nhận `https`, trừ `localhost`.
+3. **Create** → hộp thoại hiện **Client ID** (`123-abc.apps.googleusercontent.com`) và **Client secret** (`GOCSPX-...`). Chép cả hai; secret xem lại được trong trang của client.
+
+Thay đổi redirect URI có thể mất từ 5 phút tới vài giờ mới có hiệu lực.
+
+### 7.4 Bước 4: client Android
+
+1. Lấy **SHA-1** của khóa ký app:
+   - Bản debug (máy dev): `keytool -list -v -keystore ~/.android/debug.keystore -alias androiddebugkey -storepass android | grep SHA1`
+   - Bản phát hành qua Google Play: Play Console → app → **Test and release → App integrity → App signing**: dùng SHA-1 của **App signing key certificate** (khóa của Google, không phải khóa upload của bạn).
+2. **Clients** → **Create client** → **Android** → **Package name** = `applicationId` của app (ví dụ `com.example.shopapi`), **SHA-1** vừa lấy → **Create**.
+3. Mỗi SHA-1 một client: bản debug và bản phát hành là hai client Android khác nhau (cùng package name).
+
+Client Android không có secret và không cần ghi Client ID vào đâu. Google kiểm tra package và chữ ký của app khi app xin ID token; thiếu client này thì Android báo lỗi (thường là `DEVELOPER_ERROR` hoặc "no credentials available").
+
+### 7.5 Bước 5: client iOS
+
+1. **Clients** → **Create client** → **iOS** → **Bundle ID** đúng với Xcode (ví dụ `com.example.shopapi`); Team ID (10 ký tự, trang Apple Developer) nên điền → **Create**.
+2. Chép **Client ID** (`456-def.apps.googleusercontent.com`) và **iOS URL scheme** (dạng `com.googleusercontent.apps.456-def`) Google hiện ra.
+
+### 7.6 Bước 6: cấu hình server
+
+`.env` của dự án:
+
+```
+AUTH_GOOGLE_ENABLED=true
+# Web và iOS. ID token từ Android có aud = client Web; từ iOS có aud = client iOS
+AUTH_GOOGLE_CLIENT_IDS=123-abc.apps.googleusercontent.com,456-def.apps.googleusercontent.com
+# Chỉ cần cho đăng nhập qua trình duyệt
+AUTH_GOOGLE_SECRET=GOCSPX-...
+AUTH_URI_ALLOW_LIST=myapp://auth-callback
+```
+
+`AUTH_GOOGLE_SECRET` là bí mật: chỉ nằm trong `.env` (không commit). Rồi:
+
+```sh
+docker compose up -d auth
+curl -s http://127.0.0.1:9999/settings | jq .external.google      # true
+```
+
+### 7.7 Bước 7: thử ngay bằng trình duyệt (chưa cần app mobile)
+
+1. Mở trên trình duyệt của máy dev: `http://localhost:9999/authorize?provider=google`
+2. Chọn tài khoản Google. Google chuyển về GoTrue, GoTrue chuyển về `AUTH_SITE_URL` (`http://localhost:5173`). Khi dev không có gì chạy ở đó, trình duyệt báo lỗi kết nối; **thanh địa chỉ** vẫn có `#access_token=eyJ...&refresh_token=...`.
+3. Chép giá trị `access_token` rồi gọi API:
+   ```sh
+   TOKEN=eyJ...
+   curl -s http://127.0.0.1:3000/v1/auth/me -H "authorization: Bearer $TOKEN" | jq '{email, app_metadata}'
+   # "provider": "google"
+   ```
+
+Lỗi `redirect_uri_mismatch` của Google: redirect URI ở mục 7.3 chưa khớp hoặc chưa có hiệu lực.
+
+### 7.8 Bước 8: cấu hình app mobile
+
+**Android** (Kotlin, Credential Manager):
+
+```kotlin
+val option = GetGoogleIdOption.Builder()
+    .setServerClientId("123-abc.apps.googleusercontent.com")   // client WEB, không phải client Android
+    .setNonce(hashedNonce)                                      // SHA-256 của chuỗi ngẫu nhiên
+    .setFilterByAuthorizedAccounts(false)
+    .build()
+// → GoogleIdTokenCredential.idToken → POST /auth/v1/token?grant_type=id_token
+//   {"provider": "google", "id_token": idToken, "nonce": rawNonce}
+```
+
+**iOS**: trong `Info.plist`, `GIDClientID` = client ID iOS; thêm `CFBundleURLTypes` với URL scheme ở mục 7.5.
+
+**Flutter** (`google_sign_in`):
+
+```dart
+await GoogleSignIn.instance.initialize(
+  clientId: Platform.isIOS ? '456-def.apps.googleusercontent.com' : null,  // client iOS
+  serverClientId: '123-abc.apps.googleusercontent.com',                   // client Web
+);
+final account = await GoogleSignIn.instance.authenticate();
+final idToken = account.authentication.idToken;   // gửi cho GoTrue như trên
+```
+
+iOS vẫn cần URL scheme trong `Info.plist`. Nếu SDK không cho truyền nonce, đặt `AUTH_GOOGLE_SKIP_NONCE_CHECK=true`.
+
+Hoặc dùng `supabase_flutter` / `supabase-kt`: chúng có sẵn hàm đăng nhập bằng ID token của Google, trỏ URL gốc vào GoTrue.
+
+### 7.9 Sự cố thường gặp
+
+| Hiện tượng | Nguyên nhân |
+|---|---|
+| GoTrue trả `Unacceptable audience in id_token` | `aud` của token không có trong `AUTH_GOOGLE_CLIENT_IDS`: Android phải dùng client **Web** làm `serverClientId`, và client Web phải có trong danh sách; iOS cần client iOS trong danh sách |
+| GoTrue trả `Bad ID token` | Token hết hạn hoặc không phải ID token của Google (ví dụ gửi nhầm access token) |
+| Android: `DEVELOPER_ERROR`, "no credentials available" | Chưa có client Android với đúng package và SHA-1 (bản Play phát hành dùng SHA-1 của App signing key) |
+| `redirect_uri_mismatch` | Mục 7.3: URI không đúng `{AUTH_EXTERNAL_URL}/callback`, hoặc chưa có hiệu lực |
+| `Nonces mismatch` | App gửi bản băm cho GoTrue thay vì chuỗi gốc (hoặc ngược lại) |
+| `Passed nonce and nonce in id_token should either both exist or not.` | App truyền nonce cho SDK nhưng không gửi cho GoTrue, hoặc ngược lại |
+| Đăng nhập Google xong tài khoản không gộp với tài khoản email cùng địa chỉ | Tài khoản email chưa xác nhận email: GoTrue chỉ gộp vào email đã xác minh |
+
+### 7.10 Tóm tắt: giá trị nào đặt ở đâu
+
+| Giá trị | Lấy ở | Đặt ở |
+|---|---|---|
+| Client ID **Web** | Mục 7.3 | Server: `AUTH_GOOGLE_CLIENT_IDS`. App Android: `serverClientId`. Flutter: `serverClientId` |
+| Client secret **Web** | Mục 7.3 | Server: `AUTH_GOOGLE_SECRET` trong `.env` (bí mật, không commit) |
+| Client **Android** (package + SHA-1) | Mục 7.4 | Chỉ khai báo ở Google Cloud; không ghi vào code hay `.env` |
+| Client ID **iOS** và URL scheme | Mục 7.5 | Server: `AUTH_GOOGLE_CLIENT_IDS`. App iOS: `GIDClientID` và `CFBundleURLTypes` trong `Info.plist` |
+| Redirect URI | Mục 7.3 | Google Cloud (client Web): `{AUTH_EXTERNAL_URL}/callback` |
