@@ -55,13 +55,16 @@ impl Module for GreetingsModule {
             limiter: ctx.rate_limiter.clone(),
             realtime: ctx.realtime.clone(),
         };
-        // Public reads: at most 120 requests per minute per client IP
-        // (sliding window).
+        // Reads (public, token optional): at most 120 requests per minute per
+        // signed-in user, or per client IP without a token (sliding window).
+        // Per user, so mobile users behind one carrier IP do not limit each other.
         let reads = Router::new()
             .route("/v1/greetings", get(list))
             .route("/v1/greetings/by-page", get(list_by_page))
             .route("/v1/greetings/{id}", get(get_one));
-        let reads = RateLimit::per_minute("greetings.read", 120).apply(reads);
+        let reads = RateLimit::per_minute("greetings.read", 120)
+            .per_user()
+            .apply(reads);
 
         let writes = Router::new()
             .route("/v1/greetings", fw::axum::routing::post(create))

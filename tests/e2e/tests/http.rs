@@ -183,3 +183,32 @@ async fn both_kinds_of_pagination() {
     assert_eq!(page.body["per_page"], json!(2));
     assert!(page.body["total"].as_i64().unwrap() >= 3);
 }
+
+#[tokio::test]
+async fn route_limits_count_per_user_not_per_ip() {
+    let Some(env) = fw_e2e::env() else { return };
+    // Same IP (the test machine) for both users.
+    let heavy = env.new_user("http-per-user-a").await;
+    let other = env.new_user("http-per-user-b").await;
+    let path = "/v1/greetings/by-page?per_page=1";
+
+    // greetings.read allows 120 a minute per user (sliding window: a few
+    // more may pass when the test crosses a minute boundary).
+    let mut first_limited = None;
+    for i in 1..=160 {
+        let res = env.get(path, &heavy).await;
+        if res.status.as_u16() == 429 {
+            first_limited = Some(i);
+            break;
+        }
+        assert_eq!(res.status.as_u16(), 200, "request {i}: {}", res.body);
+    }
+    let first_limited = first_limited.expect("the heavy user is limited");
+    assert!(
+        first_limited > 120,
+        "limited after {first_limited} requests"
+    );
+
+    // Another user from the same IP is not affected.
+    env.get(path, &other).await.expect(200);
+}
